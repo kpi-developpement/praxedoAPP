@@ -1,135 +1,310 @@
 "use client";
 
 import Link from "next/link";
-import { useParams } from "next/navigation";
+import { useParams, useRouter } from "next/navigation";
 import { useEffect, useMemo, useRef, useState } from "react";
 
-import { api, csvUrl, screenshotUrl, streamUrl } from "@/lib/api";
-import type { Run, RunLog } from "@/lib/types";
+import RunSteps, { type StepStatus } from "@/components/RunSteps";
+import { useToast } from "@/components/useToast";
+import { api, csvUrl, runLiveUrl, screenshotUrl, streamUrl } from "@/lib/api";
+import { sentence } from "@/lib/steps";
+import type { Flow, Run, RunLog, Step } from "@/lib/types";
+
+const STATUS_LABEL: Record<Run["status"], string> = {
+  QUEUED: "En attente",
+  RUNNING: "En cours",
+  SUCCEEDED: "Réussi",
+  FAILED: "Échec",
+  STOPPED: "Arrêté",
+};
+
+type LiveStatus = StepStatus & { live?: boolean };
+
+function findStep(steps: Step[], id?: string | null): Step | undefined {
+  if (!id) return undefined;
+  for (const s of steps) {
+    if (s.id === id) return s;
+    const inner = findStep([...(s.steps ?? []), ...(s.then ?? []), ...(s.else ?? [])], id);
+    if (inner) return inner;
+  }
+  return undefined;
+}
+
+function duration(run: Run | null): string {
+  if (!run?.startedAt) return "—";
+  const end = run.finishedAt ? new Date(run.finishedAt).getTime() : Date.now();
+  const s = Math.max(0, Math.round((end - new Date(run.startedAt).getTime()) / 1000));
+  return s < 60 ? `${s} s` : `${Math.floor(s / 60)} min ${s % 60} s`;
+}
+
+/** État des steps reconstruit depuis le journal (page ouverte en cours de route ou après la fin). */
+function statusFromLogs(logs: RunLog[]): Record<string, LiveStatus> {
+  const out: Record<string, LiveStatus> = {};
+  for (const l of logs) {
+    if (!l.stepId) continue;
+    const cur = out[l.stepId] ?? { state: "running", count: 0 };
+    if (l.level === "error") out[l.stepId] = { ...cur, state: "failed" };
+    else if (l.message.startsWith("✓")) out[l.stepId] = { state: "done", count: cur.count + 1 };
+    else if (l.message.startsWith("Step ignoré")) out[l.stepId] = { ...cur, state: "skipped" };
+  }
+  return out;
+}
+
+/** Garde les états reçus en direct (plus récents que ceux reconstruits depuis le journal). */
+function liveOnly(st: Record<string, LiveStatus>): Record<string, LiveStatus> {
+  return Object.fromEntries(Object.entries(st).filter(([, v]) => v.live));
+}
 
 export default function RunPage() {
   const { id } = useParams<{ id: string }>();
   const runId = Number(id);
+  const router = useRouter();
+  const toast = useToast();
   const [run, setRun] = useState<Run | null>(null);
+  const [flow, setFlow] = useState<Flow | null>(null);
   const [logs, setLogs] = useState<RunLog[]>([]);
   const [output, setOutput] = useState<Run["output"]>();
-  const [dataset, setDataset] = useState<string>("");
-  const [follow, setFollow] = useState(true);
+  const [status, setStatus] = useState<Record<string, LiveStatus>>({});
+  const [current, setCurrent] = useState<string | null>(null);
+  const [paused, setPaused] = useState(false);
+  const [hasFrame, setHasFrame] = useState(false);
+  const [tab, setTab] = useState<"log" | "data">("log");
   const [onlyProblems, setOnlyProblems] = useState(false);
-  const [live, setLive] = useState(false);
+  const [dataset, setDataset] = useState("");
+  const frameRef = useRef<HTMLImageElement>(null);
   const logBox = useRef<HTMLDivElement>(null);
 
+  const finished = !!run && ["SUCCEEDED", "FAILED", "STOPPED"].includes(run.status);
+
+  // Run + flux SSE du backend : journal, statut, avancement des steps, données
   useEffect(() => {
-    api.run(runId).then((r) => { setRun(r); setOutput(r.output); }).catch(() => undefined);
+    api.run(runId).then((r) => {
+      setRun(r);
+      setOutput(r.output);
+      setCurrent(r.currentStepId ?? null);
+      setPaused(!!r.paused);
+      api.flow(r.flowId).then(setFlow).catch(() => undefined);
+    }).catch((e) => toast.show(e.message, true));
+
     const source = new EventSource(streamUrl(runId));
-    source.onopen = () => setLive(true);
     source.addEventListener("log", (e) => {
       const entry = JSON.parse((e as MessageEvent).data) as RunLog;
-      setLogs((prev) => (prev.some((l) => l.id === entry.id) ? prev : [...prev, entry]));
+      setLogs((prev) => {
+        if (prev.some((l) => l.id === entry.id)) return prev;
+        const next = [...prev, entry];
+        setStatus((st) => ({ ...statusFromLogs(next), ...liveOnly(st) }));
+        return next;
+      });
     });
-    source.addEventListener("status", (e) => setRun(JSON.parse((e as MessageEvent).data) as Run));
+    source.addEventListener("status", (e) => {
+      const r = JSON.parse((e as MessageEvent).data) as Run;
+      setRun(r);
+      setPaused(!!r.paused);
+    });
     source.addEventListener("data", (e) => setOutput(JSON.parse((e as MessageEvent).data)));
+    source.addEventListener("progress", (e) => {
+      const p = JSON.parse((e as MessageEvent).data) as { stepId?: string; state: string; ms?: number };
+      if (p.state === "paused") setPaused(true);
+      if (p.state === "resumed") setPaused(false);
+      if (!p.stepId) return;
+      const stepId = p.stepId;
+      if (p.state === "running") setCurrent(stepId);
+      setStatus((st) => {
+        const cur = st[stepId] ?? { state: "running", count: 0 };
+        if (p.state === "running") return { ...st, [stepId]: { ...cur, state: "running", live: true } };
+        if (p.state === "done") return { ...st, [stepId]: { state: "done", ms: p.ms, count: cur.count + 1, live: true } };
+        return { ...st, [stepId]: { ...cur, state: p.state as StepStatus["state"], live: true } };
+      });
+    });
     source.onerror = () => {
-      // Le serveur ferme le flux quand le run est terminé.
-      setLive(false);
       source.close();
       api.run(runId).then((r) => { setRun(r); setOutput(r.output); }).catch(() => undefined);
-      api.logs(runId).then(setLogs).catch(() => undefined);
+      api.logs(runId).then((l) => { setLogs(l); setStatus(statusFromLogs(l)); }).catch(() => undefined);
     };
     return () => source.close();
+    // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [runId]);
 
+  // Image en direct de la page (WebSocket du worker), pendant l'exécution seulement
   useEffect(() => {
-    if (follow && logBox.current) logBox.current.scrollTop = logBox.current.scrollHeight;
-  }, [logs, follow]);
+    if (!run?.liveKey || finished) return;
+    let socket: WebSocket | null = null;
+    try {
+      socket = new WebSocket(runLiveUrl(runId, run.liveKey));
+      socket.onmessage = (event) => {
+        const msg = JSON.parse(event.data);
+        if (msg.type === "frame" && frameRef.current) {
+          frameRef.current.src = `data:image/jpeg;base64,${msg.data}`;
+          setHasFrame(true);
+        }
+      };
+    } catch {
+      /* vue en direct indisponible : le reste de la page marche */
+    }
+    return () => socket?.close();
+  }, [runId, run?.liveKey, finished]);
 
-  const datasets = useMemo(() => output?.datasets ?? {}, [output]);
+  useEffect(() => {
+    if (tab === "log" && logBox.current) logBox.current.scrollTop = logBox.current.scrollHeight;
+  }, [logs, tab]);
+
+  const steps = useMemo(() => flow?.definition.steps ?? [], [flow]);
+  const failedStep = useMemo(() => {
+    const failedId = Object.entries(status).find(([, s]) => s.state === "failed")?.[0];
+    return findStep(steps, failedId);
+  }, [status, steps]);
+  const currentStep = findStep(steps, current);
+  const lastShot = [...logs].reverse().find((l) => l.screenshot);
+  const datasets = output?.datasets ?? {};
   const names = Object.keys(datasets);
-  useEffect(() => {
-    if (!dataset && names.length) setDataset(names[0]);
-  }, [names, dataset]);
-
-  const rows = datasets[dataset] ?? [];
+  const activeDataset = dataset || names[0];
+  const rows = datasets[activeDataset] ?? [];
   const headers = Array.from(new Set(rows.flatMap((r) => Object.keys(r))));
   const visibleLogs = onlyProblems ? logs.filter((l) => l.level !== "info") : logs;
-  const finished = run && ["SUCCEEDED", "FAILED", "STOPPED"].includes(run.status);
+  const totalRows = names.reduce((n, k) => n + datasets[k].length, 0);
+  const statusClass = paused && !finished ? "STOPPED" : run?.status;
+  const statusText = paused && !finished ? "En pause" : run ? STATUS_LABEL[run.status] : "…";
+
+  const act = (fn: () => Promise<unknown>) => fn().catch((e) => toast.show((e as Error).message, true));
 
   return (
     <>
       <div className="page-head">
         <Link href="/runs">← Exécutions</Link>
         <h1>Run #{runId}</h1>
-        {run && <span className={`badge ${run.status}`}>{run.status}</span>}
+        {run && <span className={`badge ${statusClass}`}>{statusText}</span>}
         {run && <Link href={`/flows/${run.flowId}`}>{run.flowName}</Link>}
-        {live && !finished && <span className="small muted">en direct</span>}
         <span className="grow" />
-        {run && !finished && <button className="danger" onClick={() => api.stopRun(runId).then(setRun)}>Arrêter</button>}
+        {run && !finished && (paused
+          ? <button className="primary" onClick={() => act(() => api.resumeRun(runId).then(() => setPaused(false)))}>Reprendre</button>
+          : <button onClick={() => act(() => api.pauseRun(runId).then(() => setPaused(true)))}>Pause</button>)}
+        {run && !finished && <button className="danger" onClick={() => act(() => api.stopRun(runId).then(setRun))}>Arrêter</button>}
         {run && finished && (
-          <button onClick={() => api.startRun(run.flowId, run.variables as Record<string, string>)
-            .then((r) => { window.location.href = `/runs/${r.id}`; })}>Relancer</button>
+          <button className="primary" onClick={() => act(() => api.startRun(run.flowId, run.variables as Record<string, string>)
+            .then((r) => router.push(`/runs/${r.id}`)))}>Relancer</button>
         )}
       </div>
 
-      {run?.error && <div className="card" style={{ marginBottom: 16, borderColor: "var(--err)" }}><strong>Erreur :</strong> {run.error}</div>}
-
-      <div className="stack" style={{ gap: 20 }}>
-        <div className="card flush">
-          <div className="row" style={{ padding: "10px 12px", borderBottom: "1px solid var(--border)" }}>
-            <h2 style={{ margin: 0 }}>Journal</h2>
-            <span className="small muted">{run?.stepsDone ?? 0} step(s) exécuté(s)</span>
-            <span className="spacer" />
-            <label className="check"><input type="checkbox" checked={onlyProblems} onChange={(e) => setOnlyProblems(e.target.checked)} /> Alertes et erreurs seulement</label>
-            <label className="check"><input type="checkbox" checked={follow} onChange={(e) => setFollow(e.target.checked)} /> Suivre</label>
-          </div>
-          <div className="logs" ref={logBox}>
-            {visibleLogs.length === 0 && <div className="empty">En attente des premiers logs…</div>}
-            {visibleLogs.map((l) => (
-              <div key={l.id} className={`log ${l.level}`}>
-                <span className="ts">{new Date(l.ts).toLocaleTimeString("fr-FR")}</span>
-                <span className="lvl">{l.level}</span>
-                <span className="msg">{l.message}</span>
-                {l.screenshot ? (
-                  <a href={screenshotUrl(runId, l.screenshot)} target="_blank" rel="noreferrer">
-                    {/* eslint-disable-next-line @next/next/no-img-element */}
-                    <img src={screenshotUrl(runId, l.screenshot)} alt="capture" />
-                  </a>
-                ) : <span />}
-              </div>
-            ))}
-          </div>
-        </div>
-
-        <div className="card">
-          <div className="row" style={{ marginBottom: 12 }}>
-            <h2 style={{ margin: 0 }}>Données extraites</h2>
-            <span className="spacer" />
-            {names.map((n) => (
-              <button key={n} className={`sm ${n === dataset ? "primary" : ""}`} onClick={() => setDataset(n)}>
-                {n} ({datasets[n].length})
-              </button>
-            ))}
-            {dataset && rows.length > 0 && <a className="btn sm" href={csvUrl(runId, dataset)}>Télécharger CSV</a>}
-          </div>
-          {names.length === 0 ? <div className="empty">Aucune donnée extraite.</div> : (
-            <div className="table-wrap">
-              <table className="data">
-                <thead><tr><th>#</th>{headers.map((h) => <th key={h}>{h}</th>)}</tr></thead>
-                <tbody>
-                  {rows.map((r, i) => (
-                    <tr key={i}><td className="muted">{i + 1}</td>{headers.map((h) => <td key={h}>{String(r[h] ?? "")}</td>)}</tr>
-                  ))}
-                </tbody>
-              </table>
+      {finished && run && (
+        <div className={`summary ${run.status}`}>
+          <div className="summary-main">
+            <div className="summary-title">
+              {run.status === "SUCCEEDED" && "Le flow s'est terminé sans erreur."}
+              {run.status === "FAILED" && (failedStep ? `Échec au step « ${sentence(failedStep)} ».` : "Le flow a échoué.")}
+              {run.status === "STOPPED" && "Le run a été arrêté."}
             </div>
-          )}
-          {output?.variables && Object.keys(output.variables).length > 0 && (
-            <details style={{ marginTop: 12 }}>
-              <summary className="small muted">Variables en fin de run</summary>
-              <pre className="mono small">{JSON.stringify(output.variables, null, 2)}</pre>
-            </details>
+            {run.error && <div className="small">{run.error}</div>}
+            <div className="summary-facts">
+              <span><strong>{run.stepsDone}</strong> step(s) exécuté(s)</span>
+              <span>Durée <strong>{duration(run)}</strong></span>
+              <span><strong>{totalRows}</strong> ligne(s) extraite(s)</span>
+            </div>
+            <div className="row">
+              {names.map((n) => <a key={n} className="btn sm" href={csvUrl(runId, n)}>CSV {n} ({datasets[n].length})</a>)}
+              {run.status === "FAILED" && <Link className="btn sm" href={`/flows/${run.flowId}`}>Corriger le flow</Link>}
+            </div>
+          </div>
+          {lastShot?.screenshot && (
+            <a href={screenshotUrl(runId, lastShot.screenshot)} target="_blank" rel="noreferrer">
+              {/* eslint-disable-next-line @next/next/no-img-element */}
+              <img className="summary-shot" src={screenshotUrl(runId, lastShot.screenshot)} alt="Dernière capture" />
+            </a>
           )}
         </div>
+      )}
+
+      <div className="run-grid">
+        <div className="stack">
+          <div className="card flush">
+            <div className="panel-head">
+              <h2 style={{ margin: 0 }}>{finished ? "Dernière image" : "En direct"}</h2>
+              {!finished && currentStep && <span className="small muted ellipsis">Step en cours : {sentence(currentStep)}</span>}
+            </div>
+            <div className="live-screen">
+              {!finished && (
+                // eslint-disable-next-line @next/next/no-img-element
+                <img ref={frameRef} alt="Page du run en direct" style={{ display: hasFrame ? "block" : "none" }} />
+              )}
+              {!finished && !hasFrame && (
+                <div className="rec-empty">
+                  {run?.status === "QUEUED" ? "Le run attend son tour…" : "Connexion à la vue en direct…"}
+                </div>
+              )}
+              {finished && (lastShot?.screenshot
+                // eslint-disable-next-line @next/next/no-img-element
+                ? <img src={screenshotUrl(runId, lastShot.screenshot)} alt="Dernière capture" />
+                : <div className="rec-empty">Pas de capture pour ce run.</div>)}
+            </div>
+          </div>
+
+          <div className="card flush">
+            <div className="tabs" style={{ margin: 0, padding: "0 12px", alignItems: "center" }}>
+              <button className={tab === "log" ? "active" : ""} onClick={() => setTab("log")}>Journal ({logs.length})</button>
+              <button className={tab === "data" ? "active" : ""} onClick={() => setTab("data")}>Données ({totalRows})</button>
+              <span className="spacer" />
+              {tab === "log" && (
+                <label className="check small"><input type="checkbox" checked={onlyProblems} onChange={(e) => setOnlyProblems(e.target.checked)} /> Alertes et erreurs</label>
+              )}
+            </div>
+            {tab === "log" && (
+              <div className="logs" ref={logBox}>
+                {visibleLogs.length === 0 && <div className="empty">En attente des premiers logs…</div>}
+                {visibleLogs.map((l) => (
+                  <div key={l.id} className={`log ${l.level}`}>
+                    <span className="ts">{new Date(l.ts).toLocaleTimeString("fr-FR")}</span>
+                    <span className="lvl">{l.level}</span>
+                    <span className="msg">{l.message}</span>
+                    {l.screenshot ? (
+                      <a href={screenshotUrl(runId, l.screenshot)} target="_blank" rel="noreferrer">
+                        {/* eslint-disable-next-line @next/next/no-img-element */}
+                        <img src={screenshotUrl(runId, l.screenshot)} alt="capture" />
+                      </a>
+                    ) : <span />}
+                  </div>
+                ))}
+              </div>
+            )}
+            {tab === "data" && (
+              <div style={{ padding: 12 }}>
+                {names.length === 0 ? <div className="empty">Aucune donnée extraite.</div> : (
+                  <>
+                    <div className="row" style={{ marginBottom: 8 }}>
+                      {names.map((n) => (
+                        <button key={n} className={`sm ${n === activeDataset ? "primary" : ""}`} onClick={() => setDataset(n)}>
+                          {n} ({datasets[n].length})
+                        </button>
+                      ))}
+                      <span className="spacer" />
+                      <a className="btn sm" href={csvUrl(runId, activeDataset)}>Télécharger CSV</a>
+                    </div>
+                    <div className="table-wrap">
+                      <table className="data">
+                        <thead><tr><th>#</th>{headers.map((h) => <th key={h}>{h}</th>)}</tr></thead>
+                        <tbody>
+                          {rows.map((r, i) => (
+                            <tr key={i}><td className="muted">{i + 1}</td>{headers.map((h) => <td key={h}>{String(r[h] ?? "")}</td>)}</tr>
+                          ))}
+                        </tbody>
+                      </table>
+                    </div>
+                  </>
+                )}
+              </div>
+            )}
+          </div>
+        </div>
+
+        <aside className="card sticky">
+          <div className="panel-head" style={{ padding: "0 0 8px" }}>
+            <h2 style={{ margin: 0 }}>Steps</h2>
+            <span className="small muted">{run?.stepsDone ?? 0} exécuté(s)</span>
+          </div>
+          {!flow && <div className="small muted">Chargement du flow…</div>}
+          {flow && <RunSteps steps={steps} status={status} current={finished ? null : current} />}
+          {flow && <p className="help">Le flow est affiché tel qu'il est enregistré maintenant.</p>}
+        </aside>
       </div>
+      {toast.node}
     </>
   );
 }

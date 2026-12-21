@@ -54,6 +54,7 @@ class RunContext:
     driver: Driver
     emit: EmitFn
     stop_event: asyncio.Event = field(default_factory=asyncio.Event)
+    resume_event: asyncio.Event | None = None  # effacé = en pause
     variables: dict[str, Any] = field(default_factory=dict)
     datasets: dict[str, list[dict]] = field(default_factory=dict)
     loop: dict[str, Any] | None = None
@@ -118,6 +119,32 @@ class Engine:
         if self.ctx.stop_event.is_set():
             raise StopRequested()
 
+    async def checkpoint(self):
+        """Point d'arrêt entre deux steps : gère l'arrêt et la pause."""
+        self.check_stop()
+        resume = self.ctx.resume_event
+        if resume is not None and not resume.is_set():
+            await self.log("warn", "En pause")
+            await self.progress(None, "paused")
+            while not resume.is_set():
+                self.check_stop()
+                try:
+                    await asyncio.wait_for(resume.wait(), timeout=0.5)
+                except asyncio.TimeoutError:
+                    pass
+            self.check_stop()
+            await self.log("info", "Reprise")
+            await self.progress(None, "resumed")
+
+    async def progress(self, step: Step | None, state: str, ms: int | None = None):
+        """Avancement pour la vue en direct (step en cours, terminé, en échec...)."""
+        event: dict[str, Any] = {"type": "progress", "state": state, "stepsDone": self.ctx.steps_done}
+        if step is not None:
+            event["stepId"] = step.id
+        if ms is not None:
+            event["ms"] = ms
+        await self.ctx.emit(event)
+
     def timeout_of(self, step: Step) -> int:
         return step.timeoutMs or self.settings.stepTimeoutMs
 
@@ -140,7 +167,7 @@ class Engine:
                 start = Step(id="start", type="navigate", url=url, label="Page de départ")
                 await self.exec_step(start)
             await self.exec_steps(self.flow.steps)
-            await self.log("info", f"Flow terminé ({ctx.steps_done} steps)")
+            await self.log("info", f"Flow terminé ({ctx.steps_done} steps)", screenshot=await ctx.driver.screenshot())
         except StopRequested:
             status, error = "stopped", "Arrêté par l'utilisateur"
             await self.log("warn", error)
@@ -158,9 +185,11 @@ class Engine:
         for step in steps:
             if not step.enabled:
                 continue
-            self.check_stop()
+            await self.checkpoint()
             if step.type in CONTAINER_TYPES:
+                await self.progress(step, "running")
                 await self.exec_container(step)
+                await self.progress(step, "done")
             else:
                 await self.exec_step(step)
 
@@ -298,8 +327,9 @@ class Engine:
 
     async def exec_step(self, step: Step):
         attempts = 0
+        await self.progress(step, "running")
         while True:
-            self.check_stop()
+            await self.checkpoint()
             started = time.monotonic()
             try:
                 await self.sleep(step.delayBeforeMs)
@@ -313,6 +343,7 @@ class Engine:
                 if rule is not None:
                     raise StepError("watch", f"Surveillance « {rule.name} » déclenchée")
                 self.ctx.watch_hits.clear()
+                await self.progress(step, "done", ms)
                 return
             except (StopRequested, BreakLoop, RunFailed):
                 raise
@@ -326,11 +357,13 @@ class Engine:
                 attempts += 1
                 continue
             if decision.action == "skip":
+                await self.progress(step, "done" if err_kind == "watch" else "skipped")
                 if err_kind == "watch":
                     await self.log("info", f"Suite du flow ({decision.reason})", step)
                 else:
                     await self.log("warn", f"Step ignoré : {decision.reason}", step)
                 return
+            await self.progress(step, "failed")
             raise RunFailed(decision.reason)
 
     async def check_watchers(self) -> ErrorRule | None:
@@ -429,6 +462,8 @@ class Engine:
         ctx, d, r = self.ctx, self.ctx.driver, self.ctx.r
         timeout = self.timeout_of(step)
         sel = await self.selector_of(step.selector, step) if step.selector else None
+        if sel and hasattr(d, "highlight"):
+            await d.highlight(sel)  # cadre autour de l'élément visé, visible dans la vue en direct
         for text in (sel, r(step.value), r(step.url)):
             missing = unresolved(text)
             if missing:

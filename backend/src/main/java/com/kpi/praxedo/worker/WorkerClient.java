@@ -37,6 +37,14 @@ public class WorkerClient {
         client.post().uri("/runs/{id}/stop", runId).retrieve().toBodilessEntity();
     }
 
+    public void pauseRun(Long runId) {
+        client.post().uri("/runs/{id}/pause", runId).retrieve().toBodilessEntity();
+    }
+
+    public void resumeRun(Long runId) {
+        client.post().uri("/runs/{id}/resume", runId).retrieve().toBodilessEntity();
+    }
+
     public JsonNode scan(JsonNode request) {
         return client.post().uri("/scan").contentType(MediaType.APPLICATION_JSON).body(request)
                 .retrieve().body(JsonNode.class);

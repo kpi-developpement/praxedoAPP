@@ -17,6 +17,8 @@ public record WorkerEvent(
         String error,
         Integer stepsDone,
         String title,
+        String state,
+        Integer ms,
         JsonNode datasets,
         JsonNode variables
 ) {

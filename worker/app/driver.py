@@ -14,6 +14,19 @@ SELECTOR_JS = (JS_DIR / "selector.js").read_text(encoding="utf-8")
 SCANNER_JS = (JS_DIR / "scanner.js").read_text(encoding="utf-8")
 EXTRACT_TABLE_JS = (JS_DIR / "extract_table.js").read_text(encoding="utf-8")
 EXTRACT_LIST_JS = (JS_DIR / "extract_list.js").read_text(encoding="utf-8")
+HIGHLIGHT_JS = """(el) => {
+  let box = document.getElementById("__praxedo_run_box");
+  if (!box) {
+    box = document.createElement("div");
+    box.id = "__praxedo_run_box";
+    box.style.cssText = "position:fixed;pointer-events:none;z-index:2147483647;border:3px solid #f59e0b;" +
+      "border-radius:4px;box-shadow:0 0 0 4px rgba(245,158,11,.25);transition:all .15s";
+    document.body.appendChild(box);
+  }
+  el.scrollIntoView({ block: "nearest", inline: "nearest" });
+  const r = el.getBoundingClientRect();
+  Object.assign(box.style, { left: r.x - 3 + "px", top: r.y - 3 + "px", width: r.width + 6 + "px", height: r.height + 6 + "px" });
+}"""
 
 
 class StepError(Exception):
@@ -166,6 +179,13 @@ class PlaywrightDriver:
             return await self.page.screenshot(type="jpeg", quality=60)
         except Exception:  # noqa: BLE001
             return None
+
+    async def highlight(self, selector: str):
+        """Encadre l'élément visé (vue en direct). Sans effet si l'élément n'est pas encore là."""
+        try:
+            await self.page.locator(selector).first.evaluate(HIGHLIGHT_JS, timeout=400)
+        except Exception:  # noqa: BLE001 - l'action attendra elle-même l'élément
+            pass
 
     async def scan(self) -> dict:
         # Évalué via le protocole du navigateur : pas bloqué par la CSP du site.

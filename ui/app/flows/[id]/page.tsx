@@ -12,6 +12,7 @@ import SettingsEditor from "@/components/SettingsEditor";
 import StepList from "@/components/StepList";
 import { useToast } from "@/components/useToast";
 import { api } from "@/lib/api";
+import { RUN_STATUS_LABEL } from "@/lib/labels";
 import { countSteps, previewTemplate } from "@/lib/steps";
 import type { Flow, FlowDefinition, Run } from "@/lib/types";
 
@@ -127,6 +128,7 @@ export default function FlowEditorPage() {
                style={{ fontSize: 18, fontWeight: 600, width: 380 }} />
         {dirty && <span className="badge warn">modifié</span>}
         <span className="grow" />
+        <Link className="btn" href={`/recorder?flowId=${flow.id}`}>Enregistrer des steps</Link>
         <button onClick={validate}>Vérifier</button>
         <button onClick={save} disabled={!dirty || busy}>Enregistrer</button>
         <button className="primary"
@@ -172,7 +174,16 @@ export default function FlowEditorPage() {
             ))}
           </div>
 
-          {tab === "steps" && <StepList steps={def.steps} onChange={(steps) => setDef({ steps })} />}
+          {tab === "steps" && (
+            <StepList steps={def.steps} onChange={(steps) => setDef({ steps })} emptyHint={
+              <div className="stack" style={{ alignItems: "center" }}>
+                <span>Ce flow n'a pas encore de step.</span>
+                <span className="small">Le plus simple : ouvrez le site dans l'enregistreur et faites vos actions.</span>
+                <Link className="btn primary" href={`/recorder?flowId=${flow.id}`}>Enregistrer les steps</Link>
+                <span className="small">ou utilisez le scanner à droite, ou « + Ajouter un step » ci-dessous.</span>
+              </div>
+            } />
+          )}
           {tab === "rules" && <RulesEditor rules={def.errorRules ?? []} onChange={(errorRules) => setDef({ errorRules })} />}
           {tab === "variables" && (
             <div className="stack">
@@ -208,7 +219,7 @@ export default function FlowEditorPage() {
                 {runs.map((r) => (
                   <tr key={r.id}>
                     <td><Link href={`/runs/${r.id}`}>#{r.id}</Link></td>
-                    <td><span className={`badge ${r.status}`}>{r.status}</span></td>
+                    <td><span className={`badge ${r.status}`}>{RUN_STATUS_LABEL[r.status]}</span></td>
                     <td>{r.stepsDone}</td>
                     <td className="small">{r.createdAt ? new Date(r.createdAt).toLocaleString("fr-FR") : ""}</td>
                     <td className="small">{r.error}</td>

@@ -29,6 +29,7 @@ interface Picked {
 }
 
 type Mode = "pick" | "navigate";
+const SHORTCUTS = ["s", "n", "r", "z"];
 const VIEW_W = 1280;
 const VIEW_H = 800;
 
@@ -41,7 +42,7 @@ export default function RecorderPage() {
   const [startUrl, setStartUrl] = useState("");
   const [currentUrl, setCurrentUrl] = useState("");
   const [status, setStatus] = useState<"idle" | "starting" | "live" | "closed">("idle");
-  const [frame, setFrame] = useState<string | null>(null);
+  const [hasFrame, setHasFrame] = useState(false);
   const [mode, setMode] = useState<Mode>("pick");
   const [record, setRecord] = useState(false);
   const [steps, setSteps] = useState<Step[]>([]);
@@ -57,8 +58,11 @@ export default function RecorderPage() {
   const screen = useRef<HTMLDivElement>(null);
   const img = useRef<HTMLImageElement>(null);
   const lastMove = useRef(0);
+  const wheel = useRef<{ dx: number; dy: number; timer: ReturnType<typeof setTimeout> | null }>({ dx: 0, dy: 0, timer: null });
 
   useEffect(() => {
+    const fromQuery = new URLSearchParams(window.location.search).get("flowId");
+    if (fromQuery) setFlowId(Number(fromQuery));
     api.flows().then(setFlows).catch(() => undefined);
     return () => {
       ws.current?.close();
@@ -81,7 +85,7 @@ export default function RecorderPage() {
     if (!url) return;
     ws.current?.close();
     setStatus("starting");
-    setFrame(null);
+    setHasFrame(false);
     setMenu(null);
     try {
       const s = await api.startRecorder(url, flowId === "" ? undefined : flowId);
@@ -98,7 +102,11 @@ export default function RecorderPage() {
       socket.onerror = () => toast.show("Connexion au worker impossible (vérifiez le port du worker, 1236 par défaut).", true);
       socket.onmessage = (event) => {
         const msg = JSON.parse(event.data);
-        if (msg.type === "frame") setFrame(`data:image/jpeg;base64,${msg.data}`);
+        if (msg.type === "frame") {
+          // L'image va directement dans la balise (pas de re-rendu React à chaque image : flux plus fluide).
+          if (img.current) img.current.src = `data:image/jpeg;base64,${msg.data}`;
+          setHasFrame(true);
+        }
         else if (msg.type === "url" || msg.type === "ready") setCurrentUrl(msg.url);
         else if (msg.type === "step") addStep(msg.step as Step);
         else if (msg.type === "variable") setVariables((v) => ({ [msg.name]: v[msg.name] ?? "", ...v }));
@@ -139,6 +147,25 @@ export default function RecorderPage() {
     screen.current?.focus();
   };
 
+  const undo = useCallback(() => setSteps((s) => s.slice(0, -1)), []);
+
+  // Raccourcis : Alt+S sélectionner, Alt+N naviguer, Alt+R enregistrer, Alt+Z annuler le dernier step
+  useEffect(() => {
+    const onShortcut = (e: KeyboardEvent) => {
+      if (!e.altKey) return;
+      const k = e.key.toLowerCase();
+      if (!SHORTCUTS.includes(k)) return;
+      e.preventDefault();
+      if (k === "s") changeMode("pick", false);
+      if (k === "n") changeMode("navigate", false);
+      if (k === "r") changeMode("navigate", !record);
+      if (k === "z") undo();
+    };
+    window.addEventListener("keydown", onShortcut);
+    return () => window.removeEventListener("keydown", onShortcut);
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [record, undo]);
+
   // ---- souris et clavier vers la page du worker
   const point = (e: React.MouseEvent | React.WheelEvent) => {
     const box = img.current!.getBoundingClientRect();
@@ -161,10 +188,23 @@ export default function RecorderPage() {
     }
     send({ type: "click", ...point(e) });
   };
-  const onWheel = (e: React.WheelEvent) => send({ type: "wheel", dx: Math.round(e.deltaX), dy: Math.round(e.deltaY) });
+  const onWheel = (e: React.WheelEvent) => {
+    // On regroupe les petits mouvements de molette (défilement fluide sans inonder le worker).
+    wheel.current.dx += e.deltaX;
+    wheel.current.dy += e.deltaY;
+    if (wheel.current.timer) return;
+    wheel.current.timer = setTimeout(() => {
+      send({ type: "wheel", dx: Math.round(wheel.current.dx), dy: Math.round(wheel.current.dy) });
+      wheel.current = { dx: 0, dy: 0, timer: null };
+    }, 60);
+  };
+  const onDoubleClick = (e: React.MouseEvent) => {
+    if (mode === "navigate") send({ type: "dblclick", ...point(e) });
+  };
   const onKey = (e: React.KeyboardEvent) => {
     if (status !== "live" || menu) return;
     if ((e.ctrlKey || e.metaKey) && e.key.toLowerCase() === "v") return; // laissé à onPaste
+    if (e.altKey && SHORTCUTS.includes(e.key.toLowerCase())) return; // raccourcis de l'enregistreur
     e.preventDefault();
     if (["Shift", "Control", "Alt", "Meta", "CapsLock"].includes(e.key)) return;
     const mods = [e.ctrlKey && "Control", e.altKey && "Alt", e.metaKey && "Meta"].filter(Boolean);
@@ -296,8 +336,8 @@ export default function RecorderPage() {
         <div className="stack">
           <div className="row">
             <div className="mode-toggle">
-              <button className={mode === "pick" ? "on" : ""} onClick={() => changeMode("pick", false)}>Sélectionner</button>
-              <button className={mode === "navigate" ? "on" : ""} onClick={() => changeMode("navigate", record)}>Naviguer</button>
+              <button className={mode === "pick" ? "on" : ""} title="Alt+S" onClick={() => changeMode("pick", false)}>Sélectionner</button>
+              <button className={mode === "navigate" ? "on" : ""} title="Alt+N" onClick={() => changeMode("navigate", record)}>Naviguer</button>
             </div>
             <label className="check">
               <input type="checkbox" checked={record} onChange={(e) => changeMode("navigate", e.target.checked)} />
@@ -306,6 +346,12 @@ export default function RecorderPage() {
             <span className="spacer" />
             <button className="sm" disabled={!live} onClick={() => send({ type: "back" })}>← Retour</button>
             <button className="sm" disabled={!live} onClick={() => send({ type: "reload" })}>Rafraîchir</button>
+          </div>
+          <div className="small muted">
+            Raccourcis : <span className="kbd">Alt</span>+<span className="kbd">S</span> sélectionner ·{" "}
+            <span className="kbd">Alt</span>+<span className="kbd">N</span> naviguer ·{" "}
+            <span className="kbd">Alt</span>+<span className="kbd">R</span> enregistrer ·{" "}
+            <span className="kbd">Alt</span>+<span className="kbd">Z</span> annuler le dernier step
           </div>
           <div className="small muted mono" style={{ overflow: "hidden", textOverflow: "ellipsis", whiteSpace: "nowrap" }}>
             {currentUrl || " "}
@@ -320,15 +366,15 @@ export default function RecorderPage() {
 
           <div ref={screen} className={`rec-screen ${mode === "pick" ? "pick" : ""}`} tabIndex={0}
                onKeyDown={onKey} onPaste={onPaste}>
-            {frame ? (
-              // eslint-disable-next-line @next/next/no-img-element
-              <img ref={img} src={frame} alt="Page en direct" draggable={false}
-                   onMouseMove={onMove} onClick={onClick} onWheel={onWheel} onContextMenu={(e) => e.preventDefault()} />
-            ) : (
+            {/* eslint-disable-next-line @next/next/no-img-element */}
+            <img ref={img} alt="Page en direct" draggable={false} style={{ display: hasFrame ? "block" : "none" }}
+                 onMouseMove={onMove} onClick={onClick} onDoubleClick={onDoubleClick} onWheel={onWheel}
+                 onContextMenu={(e) => e.preventDefault()} />
+            {!hasFrame && (
               <div className="rec-empty">
                 {status === "starting" ? "Le worker ouvre la page…" :
                   status === "closed" ? "Session fermée. Cliquez « Ouvrir » pour recommencer." :
-                    "Entrez l'URL du site et cliquez « Ouvrir ». La page s'affiche ici et vous pouvez l'utiliser comme d'habitude."}
+                    "Entrez l'URL du site et cliquez « Ouvrir ». La page s'affiche ici et vous l'utilisez comme d'habitude."}
               </div>
             )}
 
@@ -389,9 +435,12 @@ export default function RecorderPage() {
           <div className="row" style={{ marginBottom: 8 }}>
             <h2 style={{ margin: 0 }}>Steps enregistrés ({steps.length})</h2>
             <span className="spacer" />
+            {steps.length > 0 && <button className="sm" title="Alt+Z" onClick={undo}>Annuler le dernier</button>}
             {steps.length > 0 && <button className="sm" onClick={() => { if (confirm("Vider la liste ?")) setSteps([]); }}>Vider</button>}
           </div>
-          <StepList steps={steps} onChange={setSteps} />
+          <StepList steps={steps} onChange={setSteps} emptyHint={
+            <>Cliquez des éléments en mode <strong>Sélectionner</strong>, ou cochez <strong>Enregistrer mes actions</strong> et utilisez le site.</>
+          } />
           {Object.keys(variables).length > 0 && (
             <p className="help">
               Variables créées : {Object.keys(variables).map((v) => `{{${v}}}`).join(", ")}. Leur valeur se met dans le flow

@@ -122,6 +122,7 @@ class RunRequest(BaseModel):
     flow: FlowDef
     callbackUrl: str | None = None
     sessionKey: str | None = None
+    liveKey: str | None = None
 
 
 class ScanRequest(BaseModel):

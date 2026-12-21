@@ -161,3 +161,43 @@ def test_recorder_in_real_browser(server):
         ("click", "#login-btn", None),
     ]
     assert any(m["type"] == "frame" for m in messages)
+
+
+def test_live_view_streams_frames_and_progress(server):
+    """Lance le flow de démo via l'API du worker et regarde la vue en direct (WebSocket)."""
+    import json
+    from pathlib import Path
+
+    import httpx
+    import websockets
+
+    from app.config import config
+
+    demo = Path(__file__).parents[2] / "backend/src/main/resources/demo-flow.json"
+    definition = json.loads(demo.read_text(encoding="utf-8"))["definition"]
+    definition["variables"]["baseUrl"] = server
+
+    async def go():
+        base = server.replace("/demo", "")
+        async with httpx.AsyncClient() as client:
+            res = await client.post(f"{base}/runs", headers={"X-Worker-Token": config.worker_token},
+                                    json={"runId": 4242, "flow": definition, "liveKey": "k" * 32})
+            assert res.status_code == 202
+        url = base.replace("http", "ws") + "/runs/4242/live?key=" + "k" * 32
+        kinds, states = set(), set()
+        async with websockets.connect(url, max_size=None) as ws:
+            try:
+                while True:
+                    msg = json.loads(await asyncio.wait_for(ws.recv(), 30))
+                    kinds.add(msg["type"])
+                    if msg["type"] == "event" and msg.get("event") == "progress":
+                        states.add(msg.get("state"))
+                    if msg["type"] == "end":
+                        break
+            except websockets.ConnectionClosed:
+                pass
+        return kinds, states
+
+    kinds, states = asyncio.run(go())
+    assert "frame" in kinds
+    assert {"running", "done"} <= states

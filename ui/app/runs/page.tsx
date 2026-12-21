@@ -4,6 +4,7 @@ import Link from "next/link";
 import { useEffect, useState } from "react";
 
 import { api } from "@/lib/api";
+import { RUN_STATUS_LABEL } from "@/lib/labels";
 import type { Run } from "@/lib/types";
 
 function duration(r: Run): string {
@@ -35,7 +36,7 @@ export default function RunsPage() {
                 <tr key={r.id}>
                   <td><Link href={`/runs/${r.id}`}>#{r.id}</Link></td>
                   <td><Link href={`/flows/${r.flowId}`}>{r.flowName}</Link></td>
-                  <td><span className={`badge ${r.status}`}>{r.status}</span></td>
+                  <td><span className={`badge ${r.status}`}>{RUN_STATUS_LABEL[r.status]}</span></td>
                   <td>{r.stepsDone}</td>
                   <td>{Object.values(r.output?.datasets ?? {}).reduce((n, rows) => n + rows.length, 0)}</td>
                   <td>{duration(r)}</td>

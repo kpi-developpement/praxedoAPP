@@ -12,10 +12,19 @@ export function apiBase(): string {
 
 const RAW_WORKER_URL = (process.env.NEXT_PUBLIC_WORKER_URL || "http://localhost:8000").replace(/\/$/, "");
 
+function workerSocketBase(): string {
+  const base = resolveApiUrl(RAW_WORKER_URL, typeof window === "undefined" ? undefined : window.location);
+  return base.replace(/^http/, "ws");
+}
+
 /** Adresse WebSocket de l'enregistreur sur le worker (":1236" = même machine que la page). */
 export function recorderSocketUrl(id: string, key: string): string {
-  const base = resolveApiUrl(RAW_WORKER_URL, typeof window === "undefined" ? undefined : window.location);
-  return `${base.replace(/^http/, "ws")}/recorder/ws/${id}?key=${encodeURIComponent(key)}`;
+  return `${workerSocketBase()}/recorder/ws/${id}?key=${encodeURIComponent(key)}`;
+}
+
+/** Adresse WebSocket de la vue en direct d'un run. */
+export function runLiveUrl(runId: number, key: string): string {
+  return `${workerSocketBase()}/runs/${runId}/live?key=${encodeURIComponent(key)}`;
 }
 
 export function resolveApiUrl(raw: string, location?: { protocol: string; hostname: string }): string {
@@ -67,6 +76,8 @@ export const api = {
   run: (id: number) => request<Run>(`/api/runs/${id}`),
   logs: (id: number) => request<RunLog[]>(`/api/runs/${id}/logs`),
   stopRun: (id: number) => request<Run>(`/api/runs/${id}/stop`, { method: "POST" }),
+  pauseRun: (id: number) => request<Run>(`/api/runs/${id}/pause`, { method: "POST" }),
+  resumeRun: (id: number) => request<Run>(`/api/runs/${id}/resume`, { method: "POST" }),
   scan: (url: string, sessionKey?: string, waitForSelector?: string) =>
     request<ScanResult>("/api/scan", {
       method: "POST",

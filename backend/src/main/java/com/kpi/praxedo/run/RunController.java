@@ -66,6 +66,16 @@ public class RunController {
         return service.stop(id);
     }
 
+    @PostMapping("/runs/{id}/pause")
+    public Run pause(@PathVariable Long id) {
+        return service.pause(id, true);
+    }
+
+    @PostMapping("/runs/{id}/resume")
+    public Run resume(@PathVariable Long id) {
+        return service.pause(id, false);
+    }
+
     /** Flux en direct : rejoue les logs existants puis envoie les nouveaux (events: log, status, data, notify). */
     @GetMapping(path = "/runs/{id}/stream", produces = MediaType.TEXT_EVENT_STREAM_VALUE)
     public SseEmitter stream(@PathVariable Long id) {

@@ -162,6 +162,11 @@ class Recorder:
         if kind == "move":
             await page.mouse.move(msg["x"], msg["y"])
             return
+        if kind == "dblclick":
+            await self.flush_field()
+            await page.mouse.dblclick(msg["x"], msg["y"])
+            await self.track_focus()
+            return
         if kind == "wheel":
             await page.mouse.wheel(msg.get("dx", 0), msg.get("dy", 0))
             return
@@ -243,7 +248,11 @@ class Recorder:
             await self.flush_field()
             if self.record and key == "Enter":
                 await self.emit_step({"type": "press", "key": "Enter", "selector": selector})
-        await self.page.keyboard.press(key)
+        if len(key) == 1:
+            # type() gère tous les caractères (é, à, ç, € du clavier AZERTY), press() seulement les touches connues
+            await self.page.keyboard.type(key)
+        else:
+            await self.page.keyboard.press(key)
         if key == "Tab":
             await self.track_focus()
 
@@ -308,7 +317,7 @@ class RecorderSession:
         self.cdp = await self.context.new_cdp_session(page)
         self.cdp.on("Page.screencastFrame", lambda params: asyncio.create_task(self.on_frame(params)))
         await self.cdp.send("Page.startScreencast", {
-            "format": "jpeg", "quality": 60, "maxWidth": VIEWPORT["width"], "maxHeight": VIEWPORT["height"],
+            "format": "jpeg", "quality": 70, "everyNthFrame": 1, "maxWidth": VIEWPORT["width"], "maxHeight": VIEWPORT["height"],
         })
 
     async def switch_page(self, page: Any):

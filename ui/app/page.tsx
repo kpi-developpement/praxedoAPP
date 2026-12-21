@@ -2,21 +2,25 @@
 
 import Link from "next/link";
 import { useRouter } from "next/navigation";
-import { useEffect, useState } from "react";
+import { useEffect, useMemo, useState } from "react";
 
 import { useToast } from "@/components/useToast";
 import { api } from "@/lib/api";
+import { RUN_STATUS_LABEL, timeAgo } from "@/lib/labels";
 import { countSteps } from "@/lib/steps";
-import type { Flow } from "@/lib/types";
+import type { Flow, Run } from "@/lib/types";
 
 export default function FlowsPage() {
   const router = useRouter();
   const [flows, setFlows] = useState<Flow[] | null>(null);
-  const [name, setName] = useState("");
+  const [runs, setRuns] = useState<Run[]>([]);
   const [worker, setWorker] = useState<"ok" | "down" | "?">("?");
   const toast = useToast();
 
-  const load = () => api.flows().then(setFlows).catch((e) => toast.show(e.message, true));
+  const load = () => {
+    api.flows().then(setFlows).catch((e) => toast.show(e.message, true));
+    api.runs().then(setRuns).catch(() => undefined);
+  };
 
   useEffect(() => {
     load();
@@ -24,9 +28,15 @@ export default function FlowsPage() {
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, []);
 
+  const lastRun = useMemo(() => {
+    const map: Record<number, Run> = {};
+    for (const r of runs) if (!map[r.flowId]) map[r.flowId] = r;
+    return map;
+  }, [runs]);
+
   const create = async () => {
     try {
-      const flow = await api.createFlow(name.trim() || "Nouveau flow", {
+      const flow = await api.createFlow("Nouveau flow", {
         startUrl: "",
         steps: [],
         errorRules: [],
@@ -62,48 +72,68 @@ export default function FlowsPage() {
   return (
     <>
       <div className="page-head">
-        <h1>Flows</h1>
-        <span className={`badge ${worker === "ok" ? "success" : worker === "down" ? "error" : ""}`}>
-          worker {worker === "ok" ? "connecté" : worker === "down" ? "injoignable" : "…"}
-        </span>
+        <div>
+          <h1>Vos automatisations</h1>
+          <div className="small muted">Un flow = les actions que vous faites d'habitude dans le navigateur, rejouées pour vous.</div>
+        </div>
         <span className="grow" />
-        <input placeholder="Nom du nouveau flow" value={name} onChange={(e) => setName(e.target.value)}
-               onKeyDown={(e) => e.key === "Enter" && create()} style={{ width: 260 }} />
-        <button className="primary" onClick={create}>Créer un flow</button>
+        <span className={`badge ${worker === "ok" ? "success" : worker === "down" ? "error" : ""}`}>
+          Navigateur {worker === "ok" ? "prêt" : worker === "down" ? "injoignable" : "…"}
+        </span>
       </div>
 
-      <div className="card flush">
-        {flows === null && <div className="empty">Chargement…</div>}
-        {flows?.length === 0 && <div className="empty">Aucun flow. Créez-en un pour commencer.</div>}
-        {flows && flows.length > 0 && (
-          <table className="data">
-            <thead>
-              <tr><th>Nom</th><th>Page de départ</th><th>Steps</th><th>Règles d'erreur</th><th>Modifié</th><th /></tr>
-            </thead>
-            <tbody>
-              {flows.map((f) => (
-                <tr key={f.id}>
-                  <td>
-                    <Link href={`/flows/${f.id}`}><strong>{f.name}</strong></Link>
-                    {f.description && <div className="small muted">{f.description}</div>}
-                  </td>
-                  <td className="mono">{f.definition.startUrl || "—"}</td>
-                  <td>{countSteps(f.definition.steps || [])}</td>
-                  <td>{f.definition.errorRules?.length ?? 0}</td>
-                  <td className="small muted">{f.updatedAt ? new Date(f.updatedAt).toLocaleString("fr-FR") : ""}</td>
-                  <td>
-                    <div className="row end">
-                      <button className="sm primary" onClick={() => run(f)}>Lancer</button>
-                      <Link className="btn sm" href={`/flows/${f.id}`}>Modifier</Link>
-                      <button className="sm" onClick={() => duplicate(f)}>Dupliquer</button>
-                      <button className="sm danger" onClick={() => remove(f)}>Supprimer</button>
-                    </div>
-                  </td>
-                </tr>
-              ))}
-            </tbody>
-          </table>
-        )}
+      <div className="start-cards">
+        <Link href="/recorder" className="start-card primary">
+          <strong>Enregistrer un flow</strong>
+          <span>Ouvrez le site dans l'app et faites vos actions : les steps se créent tout seuls.</span>
+        </Link>
+        <button className="start-card" onClick={create}>
+          <strong>Créer un flow vide</strong>
+          <span>Ajoutez les steps vous-même, avec le scanner de page ou en collant un élément HTML.</span>
+        </button>
+        <Link href="/tools" className="start-card">
+          <strong>Trouver un sélecteur</strong>
+          <span>Le bookmarklet copie le sélecteur de n'importe quel élément, sur le vrai site.</span>
+        </Link>
+      </div>
+
+      <h2 style={{ marginTop: 28 }}>Flows</h2>
+      {flows === null && <div className="empty">Chargement…</div>}
+      {flows?.length === 0 && (
+        <div className="empty-box">Aucun flow pour l'instant. Commencez par « Enregistrer un flow ».</div>
+      )}
+      <div className="flow-cards">
+        {flows?.map((f) => {
+          const last = lastRun[f.id];
+          return (
+            <div className="flow-card" key={f.id}>
+              <div className="row" style={{ alignItems: "flex-start" }}>
+                <div style={{ flex: 1, minWidth: 0 }}>
+                  <Link href={`/flows/${f.id}`} className="flow-name">{f.name}</Link>
+                  {f.description && <div className="small muted flow-desc">{f.description}</div>}
+                </div>
+                {last && (
+                  <Link href={`/runs/${last.id}`} className={`badge ${last.status}`} title="Dernier run">
+                    {RUN_STATUS_LABEL[last.status]}
+                  </Link>
+                )}
+              </div>
+              <div className="small muted mono ellipsis" style={{ margin: "8px 0" }}>{f.definition.startUrl || "Pas de page de départ"}</div>
+              <div className="flow-facts small muted">
+                <span>{countSteps(f.definition.steps || [])} step(s)</span>
+                <span>{f.definition.errorRules?.length ?? 0} règle(s) d'erreur</span>
+                {last && <span>dernier run {timeAgo(last.createdAt)}</span>}
+              </div>
+              <div className="row" style={{ marginTop: 12 }}>
+                <button className="sm primary" onClick={() => run(f)}>Lancer</button>
+                <Link className="btn sm" href={`/flows/${f.id}`}>Modifier</Link>
+                <span className="spacer" />
+                <button className="sm ghost" onClick={() => duplicate(f)}>Dupliquer</button>
+                <button className="sm ghost danger" onClick={() => remove(f)}>Supprimer</button>
+              </div>
+            </div>
+          );
+        })}
       </div>
       {toast.node}
     </>

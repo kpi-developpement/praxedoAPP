@@ -68,6 +68,9 @@ class Keyboard:
             sel = 'input[name="identifier"]' if self.page.active is USER else 'input[name="credentials.passcode"]'
             self.page.values[sel] = self.page.values.get(sel, "") + key
 
+    async def type(self, text):
+        await self.press(text)
+
     async def insert_text(self, text):
         self.page.calls.append(("insert", text))
 
@@ -118,7 +121,7 @@ def test_record_login_typing_password_and_submit():
     async def go(rec):
         await rec.handle({"type": "mode", "mode": "navigate", "record": True})
         await rec.handle({"type": "click", "x": 10, "y": 10})
-        for ch in "hachem":
+        for ch in "hachém":
             await rec.handle({"type": "key", "key": ch})
         await rec.handle({"type": "key", "key": "Tab"})
         await rec.handle({"type": "click", "x": 10, "y": 50})
@@ -128,7 +131,7 @@ def test_record_login_typing_password_and_submit():
 
     steps, sent, page = run(go)
     assert [s["type"] for s in steps] == ["type", "type", "click"]
-    assert steps[0] == {**steps[0], "selector": 'input[name="identifier"]', "value": "hachem"}
+    assert steps[0] == {**steps[0], "selector": 'input[name="identifier"]', "value": "hachém"}
     # le mot de passe n'est jamais lu : variable
     assert steps[1]["selector"] == 'input[name="credentials.passcode"]'
     assert steps[1]["value"] == "{{motDePasse}}"

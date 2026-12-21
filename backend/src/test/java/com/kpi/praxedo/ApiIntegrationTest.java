@@ -99,6 +99,7 @@ class ApiIntegrationTest {
         JsonNode sentFlow = (JsonNode) payload.getValue().get("flow");
         assertThat(sentFlow.at("/variables/a").asText()).isEqualTo("1");
         assertThat(sentFlow.at("/variables/b").asText()).isEqualTo("override");
+        assertThat((String) payload.getValue().get("liveKey")).hasSize(32);
 
         String url = "/api/internal/runs/" + runId + "/events";
         mvc.perform(post(url).header("X-Worker-Token", "wrong").contentType(MediaType.APPLICATION_JSON)
@@ -106,6 +107,12 @@ class ApiIntegrationTest {
                 .andExpect(status().isForbidden());
 
         event(url, "{\"type\":\"status\",\"status\":\"running\"}");
+        event(url, "{\"type\":\"progress\",\"stepId\":\"s1\",\"state\":\"running\"}");
+        mvc.perform(get("/api/runs/" + runId)).andExpect(jsonPath("$.currentStepId").value("s1"));
+        event(url, "{\"type\":\"progress\",\"state\":\"paused\"}");
+        mvc.perform(get("/api/runs/" + runId)).andExpect(jsonPath("$.paused").value(true));
+        mvc.perform(post("/api/runs/" + runId + "/pause")).andExpect(status().isOk());
+        verify(worker).pauseRun(runId);
         event(url, "{\"type\":\"log\",\"level\":\"info\",\"stepId\":\"s1\",\"stepType\":\"navigate\","
                 + "\"message\":\"ok\",\"stepsDone\":1,\"screenshot\":\"aGVsbG8=\"}");
         event(url, "{\"type\":\"notify\",\"level\":\"warn\",\"title\":\"Erreur serveur\",\"message\":\"refresh\"}");

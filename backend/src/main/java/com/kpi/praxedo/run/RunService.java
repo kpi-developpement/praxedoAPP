@@ -74,6 +74,7 @@ public class RunService {
         run.setFlowId(flow.getId());
         run.setFlowName(flow.getName());
         run.setVariables(vars);
+        run.setLiveKey(java.util.UUID.randomUUID().toString().replace("-", ""));
         run = runs.save(run);
 
         Map<String, Object> payload = new HashMap<>();
@@ -81,6 +82,7 @@ public class RunService {
         payload.put("flowId", flow.getId());
         payload.put("flow", definition);
         payload.put("sessionKey", "flow-" + flow.getId());
+        payload.put("liveKey", run.getLiveKey());
         payload.put("callbackUrl", callbackBase() + "/api/internal/runs/" + run.getId() + "/events");
         try {
             worker.startRun(payload);
@@ -115,6 +117,19 @@ public class RunService {
         return run;
     }
 
+    public Run pause(Long runId, boolean pause) {
+        Run run = get(runId);
+        if (run.getStatus().isFinished()) {
+            return run;
+        }
+        if (pause) {
+            worker.pauseRun(runId);
+        } else {
+            worker.resumeRun(runId);
+        }
+        return run;
+    }
+
     /** Traite un événement envoyé par le worker. */
     public void handleEvent(Long runId, WorkerEvent event) {
         Run run = get(runId);
@@ -141,6 +156,25 @@ public class RunService {
                 out.set("variables", event.variables() == null ? mapper.createObjectNode() : event.variables());
                 run.setOutput(out);
                 bus.publish(runId, "data", runs.save(run).getOutput());
+            }
+            case "progress" -> {
+                String state = event.state() == null ? "" : event.state();
+                if (state.equals("running") && event.stepId() != null) {
+                    run.setCurrentStepId(event.stepId());
+                }
+                if (state.equals("paused") || state.equals("resumed")) {
+                    run.setPaused(state.equals("paused"));
+                }
+                if (event.stepsDone() != null) {
+                    run.setStepsDone(event.stepsDone());
+                }
+                runs.save(run);
+                java.util.Map<String, Object> progress = new java.util.HashMap<>();
+                progress.put("stepId", event.stepId());
+                progress.put("state", state);
+                progress.put("ms", event.ms());
+                progress.put("stepsDone", run.getStepsDone());
+                bus.publish(runId, "progress", progress);
             }
             case "notify" -> {
                 Flow flow = flows.get(run.getFlowId());
@@ -169,6 +203,7 @@ public class RunService {
         if (status.isFinished()) {
             run.setFinishedAt(Instant.now());
             run.setError(event.error());
+            run.setPaused(false);
         }
         run = runs.save(run);
         bus.publish(run.getId(), "status", run);

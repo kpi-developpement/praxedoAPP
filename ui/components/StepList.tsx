@@ -1,8 +1,8 @@
 "use client";
 
-import { useState } from "react";
+import { useState, type ReactNode } from "react";
 
-import { SPEC_BY_TYPE, cloneStep, moveItem, summary, type FieldSpec } from "@/lib/steps";
+import { GROUP_COLORS, SPEC_BY_TYPE, cloneStep, moveItem, sentence, type FieldSpec } from "@/lib/steps";
 import type { Step } from "@/lib/types";
 
 import AddStepMenu from "./AddStepMenu";
@@ -15,14 +15,18 @@ interface ListProps {
   onChange: (steps: Step[]) => void;
   prefix?: string;
   nested?: boolean;
+  /** Message affiché quand la liste (principale) est vide. */
+  emptyHint?: ReactNode;
 }
 
 /** Liste de steps éditable (récursive pour les boucles et les conditions). */
-export default function StepList({ steps, onChange, prefix = "", nested = false }: ListProps) {
+export default function StepList({ steps, onChange, prefix = "", nested = false, emptyHint }: ListProps) {
   const replace = (i: number, step: Step) => onChange(steps.map((s, j) => (j === i ? step : s)));
   return (
     <div className={`step-list ${nested ? "nested" : ""}`}>
-      {steps.length === 0 && <div className="small muted" style={{ padding: "4px 0" }}>Aucun step.</div>}
+      {steps.length === 0 && (nested
+        ? <div className="small muted" style={{ padding: "4px 0" }}>Aucun step dans ce bloc.</div>
+        : <div className="empty-box">{emptyHint ?? "Aucun step pour l'instant."}</div>)}
       {steps.map((step, i) => (
         <StepCard
           key={step.id}
@@ -61,8 +65,15 @@ function StepCard({ step, number, onChange, onDelete, onDuplicate, onMove }: Car
     <div className={`step ${open ? "open" : ""} ${disabled ? "disabled" : ""}`}>
       <div className="step-head" onClick={() => setOpen(!open)}>
         <span className="step-num">{number}</span>
-        <span className="step-type">{step.label || spec?.label || step.type}</span>
-        <span className="step-sum">{summary(step)}</span>
+        <span className="step-dot" style={{ background: spec ? GROUP_COLORS[spec.group] : "#999" }} title={spec?.group} />
+        <span className="step-text">
+          <span className="step-title">{sentence(step)}</span>
+          <span className="step-sub">
+            {spec?.label ?? step.type}
+            {step.label && step.selector ? ` · ${step.selector}` : ""}
+            {(step.delayBeforeMs ?? 0) > 0 ? ` · attend ${(step.delayBeforeMs! / 1000).toLocaleString("fr-FR")} s avant` : ""}
+          </span>
+        </span>
         {(step.retries ?? 0) > 0 && <span className="badge">×{step.retries}</span>}
         {step.onError && step.onError !== "inherit" && <span className="badge warn">si erreur: {step.onError}</span>}
         <span className="step-actions" onClick={stop}>

@@ -47,6 +47,14 @@ public class Run {
 
     private int stepsDone;
 
+    /** Clé de la vue en direct (WebSocket du worker). */
+    private String liveKey;
+
+    /** Step en cours d'exécution (vue en direct). */
+    private String currentStepId;
+
+    private boolean paused;
+
     private Instant createdAt;
     private Instant startedAt;
     private Instant finishedAt;
@@ -73,6 +81,12 @@ public class Run {
     }
     public int getStepsDone() { return stepsDone; }
     public void setStepsDone(int stepsDone) { this.stepsDone = stepsDone; }
+    public String getLiveKey() { return liveKey; }
+    public void setLiveKey(String liveKey) { this.liveKey = liveKey; }
+    public String getCurrentStepId() { return currentStepId; }
+    public void setCurrentStepId(String currentStepId) { this.currentStepId = currentStepId; }
+    public boolean isPaused() { return paused; }
+    public void setPaused(boolean paused) { this.paused = paused; }
     public Instant getCreatedAt() { return createdAt; }
     public Instant getStartedAt() { return startedAt; }
     public void setStartedAt(Instant startedAt) { this.startedAt = startedAt; }

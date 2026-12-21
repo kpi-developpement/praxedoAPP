@@ -26,7 +26,31 @@ logging.basicConfig(level=logging.INFO, format="%(asctime)s %(levelname)s %(name
 log = logging.getLogger("praxedo.worker")
 
 browsers = BrowserManager()
-runs: dict[int, tuple[asyncio.Task, asyncio.Event]] = {}
+class RunHandle:
+    """Un run en cours : arrêt, pause et vue en direct (image de la page diffusée aux spectateurs)."""
+
+    def __init__(self, live_key: str | None):
+        self.task: asyncio.Task | None = None
+        self.stop = asyncio.Event()
+        self.resume = asyncio.Event()
+        self.resume.set()
+        self.live_key = live_key
+        self.viewers: set[WebSocket] = set()
+        self.last_frame: dict | None = None
+        self.lock = asyncio.Lock()
+
+    async def broadcast(self, message: dict):
+        if message.get("type") == "frame":
+            self.last_frame = message
+        async with self.lock:
+            for ws in list(self.viewers):
+                try:
+                    await ws.send_json(message)
+                except Exception:  # noqa: BLE001 - spectateur parti
+                    self.viewers.discard(ws)
+
+
+runs: dict[int, RunHandle] = {}
 recorders: dict[str, RecorderSession] = {}
 MAX_RECORDERS = 2
 run_slots = asyncio.Semaphore(config.max_concurrent_runs)
@@ -35,9 +59,10 @@ run_slots = asyncio.Semaphore(config.max_concurrent_runs)
 @asynccontextmanager
 async def lifespan(_: FastAPI):
     yield
-    for task, stop in list(runs.values()):
-        stop.set()
-        task.cancel()
+    for handle in list(runs.values()):
+        handle.stop.set()
+        if handle.task:
+            handle.task.cancel()
     for rec in list(recorders.values()):
         await rec.close(None)
     await browsers.close()
@@ -73,19 +98,45 @@ async def validate(req: ValidateRequest):
     return {"ok": True, "errors": [], "steps": len(flow.steps), "rules": len(flow.errorRules)}
 
 
-async def _execute(req: RunRequest, stop: asyncio.Event):
-    emit = HttpEmitter(req.callbackUrl, config.worker_token)
+async def _start_live(page, handle: RunHandle):
+    """Diffuse l'image de la page du run (screencast Chromium) aux spectateurs de la vue en direct."""
+    try:
+        cdp = await page.context.new_cdp_session(page)
+
+        async def on_frame(params):
+            await handle.broadcast({"type": "frame", "data": params["data"]})
+            try:
+                await cdp.send("Page.screencastFrameAck", {"sessionId": params["sessionId"]})
+            except Exception:  # noqa: BLE001 - page fermée
+                pass
+
+        cdp.on("Page.screencastFrame", lambda params: asyncio.create_task(on_frame(params)))
+        await cdp.send("Page.startScreencast", {"format": "jpeg", "quality": 55, "maxWidth": 1366, "maxHeight": 900})
+    except Exception as exc:  # noqa: BLE001 - la vue en direct est un bonus, le run continue
+        log.warning("Vue en direct indisponible: %s", exc)
+
+
+async def _execute(req: RunRequest, handle: RunHandle):
+    http_emit = HttpEmitter(req.callbackUrl, config.worker_token)
+
+    async def emit(event: dict):
+        if event.get("type") in {"progress", "log", "status"}:
+            live = {k: v for k, v in event.items() if k != "screenshot"}
+            await handle.broadcast({**live, "type": "event", "event": event["type"]})
+        await http_emit(event)
+
     try:
         async with run_slots:
-            if stop.is_set():
+            if handle.stop.is_set():
                 await emit({"type": "status", "status": "stopped", "error": "Arrêté avant le démarrage"})
                 return
             settings = req.flow.settings
             try:
                 async with browsers.page(req.sessionKey, use_session=settings.reuseSession,
                                          width=settings.viewportWidth, height=settings.viewportHeight) as page:
+                    await _start_live(page, handle)
                     ctx = RunContext(run_id=req.runId, flow=req.flow, driver=PlaywrightDriver(page),
-                                     emit=emit, stop_event=stop)
+                                     emit=emit, stop_event=handle.stop, resume_event=handle.resume)
                     await Engine(ctx).run()
             except Exception as exc:  # noqa: BLE001 - ex: navigateur impossible à lancer
                 log.exception("Run %s: erreur", req.runId)
@@ -93,26 +144,71 @@ async def _execute(req: RunRequest, stop: asyncio.Event):
                 await emit({"type": "status", "status": "failed", "error": f"Navigateur indisponible : {exc}"})
     finally:
         runs.pop(req.runId, None)
-        await emit.close()
+        await handle.broadcast({"type": "end"})
+        for ws in list(handle.viewers):
+            try:
+                await ws.close()
+            except Exception:  # noqa: BLE001
+                pass
+        await http_emit.close()
 
 
 @app.post("/runs", status_code=202, dependencies=[Depends(require_token)])
 async def start_run(req: RunRequest):
     if req.runId in runs:
         raise HTTPException(status_code=409, detail="Run déjà en cours")
-    stop = asyncio.Event()
-    task = asyncio.create_task(_execute(req, stop))
-    runs[req.runId] = (task, stop)
+    handle = RunHandle(req.liveKey)
+    runs[req.runId] = handle
+    handle.task = asyncio.create_task(_execute(req, handle))
     return {"accepted": True, "runId": req.runId}
+
+
+def _handle(run_id: int) -> RunHandle:
+    handle = runs.get(run_id)
+    if handle is None:
+        raise HTTPException(status_code=404, detail="Run inconnu")
+    return handle
 
 
 @app.post("/runs/{run_id}/stop", dependencies=[Depends(require_token)])
 async def stop_run(run_id: int):
-    entry = runs.get(run_id)
-    if entry is None:
-        raise HTTPException(status_code=404, detail="Run inconnu")
-    entry[1].set()
+    handle = _handle(run_id)
+    handle.stop.set()
+    handle.resume.set()
     return {"stopping": True}
+
+
+@app.post("/runs/{run_id}/pause", dependencies=[Depends(require_token)])
+async def pause_run(run_id: int):
+    _handle(run_id).resume.clear()
+    return {"paused": True}
+
+
+@app.post("/runs/{run_id}/resume", dependencies=[Depends(require_token)])
+async def resume_run(run_id: int):
+    _handle(run_id).resume.set()
+    return {"paused": False}
+
+
+@app.websocket("/runs/{run_id}/live")
+async def run_live(ws: WebSocket, run_id: int, key: str = ""):
+    """Vue en direct d'un run : images de la page + avancement des steps."""
+    handle = runs.get(run_id)
+    if handle is None or not handle.live_key or not hmac.compare_digest(key, handle.live_key):
+        await ws.close(code=4403)
+        return
+    await ws.accept()
+    handle.viewers.add(ws)
+    if handle.last_frame:
+        await ws.send_json(handle.last_frame)
+    await ws.send_json({"type": "event", "event": "progress", "state": "paused" if not handle.resume.is_set() else "live"})
+    try:
+        while True:
+            await ws.receive_text()
+    except WebSocketDisconnect:
+        pass
+    finally:
+        handle.viewers.discard(ws)
 
 
 async def _open(page, url: str, wait_ms: int, wait_for: str | None = None):

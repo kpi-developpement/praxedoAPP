@@ -107,6 +107,9 @@ export interface Run {
   status: RunStatus;
   error?: string;
   stepsDone: number;
+  liveKey?: string;
+  currentStepId?: string;
+  paused?: boolean;
   variables?: Record<string, unknown>;
   output?: { datasets?: Record<string, Record<string, string>[]>; variables?: Record<string, unknown> };
   createdAt?: string;

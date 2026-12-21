@@ -181,3 +181,45 @@ export function countSteps(steps: Step[]): number {
 export function previewTemplate(text: string, vars: Record<string, string> = {}): string {
   return text.replace(/\{\{\s*([\w.]+)\s*\}\}/g, (m, name: string) => (name in vars ? vars[name] : m));
 }
+
+/** Couleur par famille de step (pastille sur les cartes). */
+export const GROUP_COLORS: Record<StepSpec["group"], string> = {
+  Navigation: "#2457d6",
+  Actions: "#0f8a74",
+  Attente: "#b7791f",
+  Données: "#7c3aed",
+  Logique: "#475467",
+  Autres: "#98a2b3",
+};
+
+const quote = (t?: string) => (t ? `« ${t.length > 50 ? t.slice(0, 50) + "…" : t} »` : "");
+
+/** Phrase lisible qui décrit le step (« Saisir « demo » dans Nom d'utilisateur »). */
+export function sentence(step: Step): string {
+  const target = step.label && !["click", "type", "select"].includes(step.type) ? step.label : step.selector ?? "";
+  const named = step.label || step.selector || "";
+  switch (step.type) {
+    case "navigate": return `Ouvrir ${step.url ?? ""}`;
+    case "refresh": return "Rafraîchir la page";
+    case "click": return `Cliquer sur ${step.label ? quote(step.label) : step.selector ?? ""}`;
+    case "type": return `Saisir ${quote(step.value) || "(vide)"} dans ${named}`;
+    case "select": return `Choisir ${quote(step.value)} dans ${named}`;
+    case "press": return `Appuyer sur ${step.key ?? "Entrée"}${step.selector ? ` dans ${step.selector}` : ""}`;
+    case "hover": return `Survoler ${named}`;
+    case "scroll": return step.selector ? `Défiler jusqu'à ${named}` : "Défiler la page";
+    case "wait": return `Attendre ${((step.ms ?? 0) / 1000).toLocaleString("fr-FR")} s`;
+    case "waitFor": return `Attendre ${target}`;
+    case "extract": return `Lire ${target} → {{${step.saveAs ?? "valeur"}}}`;
+    case "extractTable": return `Extraire le tableau ${step.selector ?? ""} → ${step.dataset ?? ""}`;
+    case "extractList": return `Extraire la liste ${step.selector ?? ""} → ${step.dataset ?? ""}`;
+    case "setVariable": return `{{${step.saveAs ?? ""}}} = ${quote(step.value)}`;
+    case "notify": return `Notifier ${quote(step.message)}`;
+    case "screenshot": return "Capture d'écran";
+    case "script": return "Script JS";
+    case "break": return "Sortir de la boucle";
+    case "assert": return `Vérifier : ${conditionText(step.condition)}`;
+    case "if": return `Si ${conditionText(step.condition)}`;
+    case "loop": return `Boucle : ${summary(step)}`;
+    default: return summary(step);
+  }
+}

@@ -70,6 +70,8 @@ jobs:
           done
           curl -fs http://localhost:1236/health
           curl -fs http://localhost:2635/ > /dev/null
+          curl -fs http://localhost:2635/recorder > /dev/null
+          curl -fs http://localhost:2635/runs > /dev/null
       - name: Lancer le flow de démo et vérifier le résultat
         run: |
           sleep 5

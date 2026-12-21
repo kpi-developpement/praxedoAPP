@@ -240,3 +240,29 @@ def test_pasted_html_is_converted_at_run_time():
     assert ("fill", 'input[name="identifier"]', "hachem") in driver.calls
     assert ("click", 'input[type="submit"][value="Suivant"]') in driver.calls
     assert any("HTML collé →" in e.get("message", "") for e in events)
+
+
+def test_progress_events_and_pause():
+    driver = FakeDemoDriver()
+    events: list[dict] = []
+    resume = asyncio.Event()
+
+    async def go():
+        async def emit(e):
+            events.append(e)
+            # met en pause juste après le premier step, puis reprend
+            if e.get("type") == "progress" and e.get("state") == "done" and e.get("stepId") == "u":
+                resume.clear()
+                asyncio.get_running_loop().call_later(0.2, resume.set)
+
+        resume.set()
+        flow = FlowDef.model_validate({"startUrl": "http://demo/login.html", "settings": {"defaultDelayMs": 0},
+                                       "steps": LOGIN})
+        ctx = RunContext(run_id=1, flow=flow, driver=driver, emit=emit, resume_event=resume)
+        return await Engine(ctx).run()
+
+    assert asyncio.run(go()) == "succeeded"
+    progress = [(e.get("stepId"), e["state"]) for e in events if e["type"] == "progress"]
+    assert ("u", "running") in progress and ("u", "done") in progress
+    assert (None, "paused") in progress and (None, "resumed") in progress
+    assert progress.index((None, "paused")) < progress.index(("p", "running"))
