@@ -1,4 +1,6 @@
-FROM python:3.12-slim
+# bookworm (Debian 12) : supporté par Playwright 1.49 ; « slim » seul est passé à Debian 13 (trixie)
+# où « playwright install --with-deps » échoue sur des paquets de polices disparus.
+FROM python:3.12-slim-bookworm
 
 ENV PYTHONDONTWRITEBYTECODE=1 \
     PYTHONUNBUFFERED=1 \

@@ -35,13 +35,24 @@ Le worker la valide avec Pydantic (`worker/app/models.py` = référence du forma
 ### Avec Docker (le plus simple)
 
 ```bash
-cp .env.example .env      # changez WORKER_TOKEN
-docker compose up --build
+git pull
+cp .env.example .env      # puis changez WORKER_TOKEN et POSTGRES_PASSWORD
+docker compose up -d --build
 ```
 
-- UI : http://localhost:3000
-- Backend : http://localhost:8080
-- Worker : http://localhost:8000 (site de démo : http://localhost:8000/demo/)
+| Service | Port hôte | Variable `.env` |
+|---|---|---|
+| UI (à ouvrir dans le navigateur) | 2635 | `UI_PORT` |
+| Backend (appelé par le navigateur) | 7322 | `BACKEND_PORT` |
+| Worker + site de démo (`/demo/`) | 1236 | `WORKER_PORT` |
+| PostgreSQL | non exposé | `POSTGRES_DB`, `POSTGRES_USER`, `POSTGRES_PASSWORD` |
+
+Sur le serveur : http://10.10.10.25:2635. Les conteneurs et volumes s'appellent `praxedo-*` pour ne pas
+gêner les autres projets du serveur.
+
+L'UI appelle le backend à l'adresse `NEXT_PUBLIC_API_URL` (fixée au build : relancez avec `--build` si vous la changez).
+Par défaut `:7322` = même machine que la page, port 7322. Le backend accepte les origines de `CORS_ORIGINS`
+(par défaut `http://*:2635`).
 
 Un flow de démo est créé au premier démarrage : cliquez **Lancer**. Il se connecte au site de démo,
 rencontre une « Erreur serveur » (simulée), la règle rafraîchit la page et notifie, puis il extrait
@@ -121,7 +132,8 @@ cd ui && npm test && npm run build
 ```
 
 Le test de bout en bout du worker (`tests/test_playwright_demo.py`) lance le flow de démo dans un vrai
-Chromium ; il est ignoré si Chromium n'est pas installé. La CI GitHub (`.github/workflows/ci.yml`) l'exécute.
+Chromium ; il est ignoré si Chromium n'est pas installé. La CI GitHub (`.github/workflows/ci.yml`) l'exécute,
+et construit aussi les images Docker, lance la pile avec `docker compose` et vérifie le flow de démo.
 
 ## Limites de la v1 (prévu pour la v2)
 

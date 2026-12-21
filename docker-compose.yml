@@ -1,61 +1,76 @@
+# Tous les réglages viennent du fichier .env (voir .env.example). Sans .env, les valeurs par défaut
+# ci-dessous marchent : UI sur le port 2635, backend 7322, worker 1236, depuis n'importe quelle IP.
+name: praxedo
+
 services:
   db:
     image: postgres:16-alpine
+    container_name: praxedo-db
     environment:
-      POSTGRES_DB: praxedo
-      POSTGRES_USER: praxedo
+      POSTGRES_DB: ${POSTGRES_DB:-praxedo}
+      POSTGRES_USER: ${POSTGRES_USER:-praxedo}
       POSTGRES_PASSWORD: ${POSTGRES_PASSWORD:-praxedo}
     volumes:
-      - db-data:/var/lib/postgresql/data
+      - praxedo_pgdata:/var/lib/postgresql/data
+    # Pas de port exposé : la base n'est joignable que par le backend, dans le réseau Docker.
     healthcheck:
-      test: ["CMD-SHELL", "pg_isready -U praxedo"]
+      test: ["CMD-SHELL", "pg_isready -U ${POSTGRES_USER:-praxedo} -d ${POSTGRES_DB:-praxedo}"]
       interval: 5s
       retries: 10
+    restart: unless-stopped
 
   worker:
     build: ./worker
+    container_name: praxedo-worker
     environment:
       WORKER_TOKEN: ${WORKER_TOKEN:-dev-token-change-me}
       HEADLESS: "true"
-      MAX_CONCURRENT_RUNS: "2"
+      MAX_CONCURRENT_RUNS: ${MAX_CONCURRENT_RUNS:-2}
     volumes:
-      - worker-data:/data
+      - praxedo_worker_data:/data
     shm_size: "1gb"
     ports:
-      - "8000:8000"
+      - "${WORKER_PORT:-1236}:8000"
+    restart: unless-stopped
 
   backend:
     build: ./backend
+    container_name: praxedo-backend
     depends_on:
       db:
         condition: service_healthy
       worker:
         condition: service_started
     environment:
-      DB_URL: jdbc:postgresql://db:5432/praxedo
-      DB_USER: praxedo
+      DB_URL: jdbc:postgresql://db:5432/${POSTGRES_DB:-praxedo}
+      DB_USER: ${POSTGRES_USER:-praxedo}
       DB_PASSWORD: ${POSTGRES_PASSWORD:-praxedo}
       WORKER_URL: http://worker:8000
       WORKER_TOKEN: ${WORKER_TOKEN:-dev-token-change-me}
       CALLBACK_BASE: http://backend:8080
       NOTIFY_WEBHOOK_URL: ${NOTIFY_WEBHOOK_URL:-}
-      CORS_ORIGINS: http://localhost:3000
+      # Origines autorisées pour l'UI. "http://*:2635" = l'UI ouverte depuis n'importe quelle IP sur le port 2635.
+      CORS_ORIGINS: ${CORS_ORIGINS:-http://*:2635}
     volumes:
-      - backend-data:/data
+      - praxedo_backend_data:/data
     ports:
-      - "8080:8080"
+      - "${BACKEND_PORT:-7322}:8080"
+    restart: unless-stopped
 
   ui:
     build:
       context: ./ui
       args:
-        NEXT_PUBLIC_API_URL: http://localhost:8080
+        # ":7322" = même machine que la page, port 7322. Mettre une URL complète si le backend est ailleurs.
+        NEXT_PUBLIC_API_URL: ${NEXT_PUBLIC_API_URL:-:7322}
+    container_name: praxedo-ui
     depends_on:
       - backend
     ports:
-      - "3000:3000"
+      - "${UI_PORT:-2635}:3000"
+    restart: unless-stopped
 
 volumes:
-  db-data:
-  worker-data:
-  backend-data:
+  praxedo_pgdata:
+  praxedo_worker_data:
+  praxedo_backend_data:

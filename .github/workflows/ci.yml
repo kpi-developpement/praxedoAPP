@@ -52,3 +52,37 @@ jobs:
       - run: npm test
       - run: npm run typecheck
       - run: npm run build
+
+  docker:
+    # Construit les images comme sur le serveur, lance la pile et exécute le flow de démo de bout en bout.
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - name: Build des images
+        run: docker compose build
+      - name: Démarrage
+        run: docker compose up -d
+      - name: Attendre le backend
+        run: |
+          for i in $(seq 1 60); do
+            curl -fs http://localhost:7322/actuator/health && break
+            sleep 3
+          done
+          curl -fs http://localhost:1236/health
+          curl -fs http://localhost:2635/ > /dev/null
+      - name: Lancer le flow de démo et vérifier le résultat
+        run: |
+          sleep 5
+          FLOW=$(curl -fs http://localhost:7322/api/flows | jq '.[0].id')
+          RUN=$(curl -fs -X POST -H 'Content-Type: application/json' -d '{}' http://localhost:7322/api/flows/$FLOW/runs | jq '.id')
+          for i in $(seq 1 60); do
+            STATUS=$(curl -fs http://localhost:7322/api/runs/$RUN | jq -r '.status')
+            [ "$STATUS" = "SUCCEEDED" ] || [ "$STATUS" = "FAILED" ] && break
+            sleep 2
+          done
+          curl -fs http://localhost:7322/api/runs/$RUN | jq '{status, error, stepsDone, rows: (.output.datasets.interventions | length)}'
+          test "$STATUS" = "SUCCEEDED"
+          test "$(curl -fs http://localhost:7322/api/runs/$RUN | jq '.output.datasets.interventions | length')" = "23"
+      - name: Logs en cas d'échec
+        if: failure()
+        run: docker compose logs --tail=200

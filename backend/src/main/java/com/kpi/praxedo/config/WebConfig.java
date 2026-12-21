@@ -18,7 +18,9 @@ public class WebConfig implements WebMvcConfigurer {
         String origins = props.corsOrigins() == null || props.corsOrigins().isBlank()
                 ? "http://localhost:3000" : props.corsOrigins();
         registry.addMapping("/api/**")
-                .allowedOrigins(origins.split(","))
+                // Patterns acceptés : http://10.10.10.25:2635, http://*:2635 (n'importe quel hôte sur ce port)...
+                .allowedOriginPatterns(java.util.Arrays.stream(origins.split(",")).map(String::trim)
+                        .filter(o -> !o.isEmpty()).toArray(String[]::new))
                 .allowedMethods("GET", "POST", "PUT", "DELETE", "OPTIONS");
     }
 }

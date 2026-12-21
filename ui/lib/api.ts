@@ -1,9 +1,23 @@
 import type { Flow, FlowDefinition, Notification, Run, RunLog, ScanResult } from "./types";
 
-export const API_URL = (process.env.NEXT_PUBLIC_API_URL || "http://localhost:8080").replace(/\/$/, "");
+const RAW_API_URL = (process.env.NEXT_PUBLIC_API_URL || "http://localhost:8080").replace(/\/$/, "");
+
+/**
+ * URL du backend. Une valeur qui commence par ":" (ex: ":7322") veut dire
+ * « même machine que la page, sur ce port » : l'UI marche alors depuis n'importe quelle IP ou nom.
+ */
+export function apiBase(): string {
+  return resolveApiUrl(RAW_API_URL, typeof window === "undefined" ? undefined : window.location);
+}
+
+export function resolveApiUrl(raw: string, location?: { protocol: string; hostname: string }): string {
+  if (!raw.startsWith(":")) return raw;
+  if (!location) return `http://localhost${raw}`;
+  return `${location.protocol}//${location.hostname}${raw}`;
+}
 
 async function request<T>(path: string, init?: RequestInit): Promise<T> {
-  const res = await fetch(`${API_URL}${path}`, {
+  const res = await fetch(`${apiBase()}${path}`, {
     ...init,
     headers: { "Content-Type": "application/json", ...(init?.headers || {}) },
     cache: "no-store",
@@ -60,7 +74,7 @@ export const api = {
   workerHealth: () => request<{ status: string }>("/api/worker/health"),
 };
 
-export const screenshotUrl = (runId: number, name: string) => `${API_URL}/api/runs/${runId}/screenshots/${name}`;
+export const screenshotUrl = (runId: number, name: string) => `${apiBase()}/api/runs/${runId}/screenshots/${name}`;
 export const csvUrl = (runId: number, dataset: string) =>
-  `${API_URL}/api/runs/${runId}/datasets/${encodeURIComponent(dataset)}.csv`;
-export const streamUrl = (runId: number) => `${API_URL}/api/runs/${runId}/stream`;
+  `${apiBase()}/api/runs/${runId}/datasets/${encodeURIComponent(dataset)}.csv`;
+export const streamUrl = (runId: number) => `${apiBase()}/api/runs/${runId}/stream`;
