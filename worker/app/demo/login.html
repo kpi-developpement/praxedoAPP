@@ -1,0 +1,28 @@
+<!doctype html>
+<html lang="fr">
+<head><meta charset="utf-8"><title>Connexion - Démo interventions</title><link rel="stylesheet" href="style.css"></head>
+<body>
+<header><strong>Démo Interventions</strong></header>
+<main>
+  <h1>Connexion</h1>
+  <form id="login-form">
+    <label for="username">Utilisateur</label>
+    <input id="username" name="username" autocomplete="off">
+    <label for="password">Mot de passe</label>
+    <input id="password" name="password" type="password">
+    <div><button id="login-btn" type="submit">Se connecter</button></div>
+    <p id="login-error" class="error" hidden>Utilisateur et mot de passe obligatoires</p>
+  </form>
+</main>
+<script>
+  document.getElementById("login-form").addEventListener("submit", (e) => {
+    e.preventDefault();
+    const user = document.getElementById("username").value.trim();
+    const pass = document.getElementById("password").value;
+    if (!user || !pass) { document.getElementById("login-error").hidden = false; return; }
+    localStorage.setItem("demo_user", user);
+    setTimeout(() => { location.href = "interventions.html" + location.search; }, 200);
+  });
+</script>
+</body>
+</html>

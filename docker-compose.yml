@@ -1,0 +1,61 @@
+services:
+  db:
+    image: postgres:16-alpine
+    environment:
+      POSTGRES_DB: praxedo
+      POSTGRES_USER: praxedo
+      POSTGRES_PASSWORD: ${POSTGRES_PASSWORD:-praxedo}
+    volumes:
+      - db-data:/var/lib/postgresql/data
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U praxedo"]
+      interval: 5s
+      retries: 10
+
+  worker:
+    build: ./worker
+    environment:
+      WORKER_TOKEN: ${WORKER_TOKEN:-dev-token-change-me}
+      HEADLESS: "true"
+      MAX_CONCURRENT_RUNS: "2"
+    volumes:
+      - worker-data:/data
+    shm_size: "1gb"
+    ports:
+      - "8000:8000"
+
+  backend:
+    build: ./backend
+    depends_on:
+      db:
+        condition: service_healthy
+      worker:
+        condition: service_started
+    environment:
+      DB_URL: jdbc:postgresql://db:5432/praxedo
+      DB_USER: praxedo
+      DB_PASSWORD: ${POSTGRES_PASSWORD:-praxedo}
+      WORKER_URL: http://worker:8000
+      WORKER_TOKEN: ${WORKER_TOKEN:-dev-token-change-me}
+      CALLBACK_BASE: http://backend:8080
+      NOTIFY_WEBHOOK_URL: ${NOTIFY_WEBHOOK_URL:-}
+      CORS_ORIGINS: http://localhost:3000
+    volumes:
+      - backend-data:/data
+    ports:
+      - "8080:8080"
+
+  ui:
+    build:
+      context: ./ui
+      args:
+        NEXT_PUBLIC_API_URL: http://localhost:8080
+    depends_on:
+      - backend
+    ports:
+      - "3000:3000"
+
+volumes:
+  db-data:
+  worker-data:
+  backend-data:

@@ -1,0 +1,58 @@
+{
+  "name": "Démo : extraire les interventions",
+  "description": "Se connecte au site de démo du worker, extrait le tableau des interventions page par page. La page affiche une 'Erreur serveur' au premier chargement : la règle d'erreur rafraîchit et notifie.",
+  "definition": {
+    "startUrl": "{{baseUrl}}/login.html?flaky=1",
+    "variables": {
+      "baseUrl": "http://localhost:8000/demo",
+      "user": "demo",
+      "password": "demo"
+    },
+    "settings": {
+      "defaultDelayMs": 300,
+      "stepTimeoutMs": 10000,
+      "screenshotOnError": true,
+      "notifyOnFinish": true,
+      "notifyOnFailure": true,
+      "reuseSession": false
+    },
+    "steps": [
+      { "id": "login-user", "type": "type", "label": "Nom d'utilisateur", "selector": "#username", "value": "{{user}}" },
+      { "id": "login-pass", "type": "type", "label": "Mot de passe", "selector": "#password", "value": "{{password}}" },
+      { "id": "login-btn", "type": "click", "label": "Se connecter", "selector": "#login-btn", "delayAfterMs": 800 },
+      { "id": "wait-table", "type": "waitFor", "label": "Attendre le tableau", "selector": "#interventions" },
+      { "id": "extract-1", "type": "extractTable", "label": "Extraire la page 1", "selector": "#interventions", "dataset": "interventions" },
+      {
+        "id": "pages", "type": "loop", "label": "Pages suivantes", "mode": "while", "maxIterations": 20,
+        "condition": { "kind": "selectorExists", "selector": "#next:not([disabled])" },
+        "steps": [
+          { "id": "next", "type": "click", "label": "Page suivante", "selector": "#next" },
+          { "id": "wait-page", "type": "waitFor", "selector": "#interventions tbody tr" },
+          { "id": "extract-n", "type": "extractTable", "label": "Extraire la page", "selector": "#interventions", "dataset": "interventions" }
+        ]
+      },
+      { "id": "done", "type": "notify", "level": "success", "message": "{{datasets.interventions|count}} interventions extraites" }
+    ],
+    "errorRules": [
+      {
+        "name": "Erreur serveur affichée",
+        "watch": true,
+        "kinds": ["any"],
+        "textOnPage": "Erreur serveur",
+        "notify": true,
+        "message": "Erreur serveur détectée, je rafraîchis la page",
+        "refresh": true,
+        "waitMs": 500,
+        "then": "skip",
+        "maxAttempts": 3
+      },
+      {
+        "name": "Élément introuvable / timeout",
+        "kinds": ["timeout", "not_found"],
+        "refresh": true,
+        "then": "retry",
+        "maxAttempts": 2
+      }
+    ]
+  }
+}

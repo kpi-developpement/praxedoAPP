@@ -1,0 +1,36 @@
+server:
+  port: ${PORT:8080}
+
+spring:
+  application:
+    name: praxedo-backend
+  datasource:
+    # H2 fichier par défaut (zéro installation). En docker-compose on passe sur PostgreSQL.
+    url: ${DB_URL:jdbc:h2:file:./data/praxedo;AUTO_SERVER=TRUE}
+    username: ${DB_USER:sa}
+    password: ${DB_PASSWORD:}
+  jpa:
+    hibernate:
+      ddl-auto: update
+    open-in-view: false
+  jackson:
+    serialization:
+      write-dates-as-timestamps: false
+  mvc:
+    async:
+      request-timeout: -1
+
+management:
+  endpoints:
+    web:
+      exposure:
+        include: health
+
+app:
+  worker-url: ${WORKER_URL:http://localhost:8000}
+  worker-token: ${WORKER_TOKEN:dev-token-change-me}
+  callback-base: ${CALLBACK_BASE:http://localhost:8080}
+  data-dir: ${DATA_DIR:./data}
+  webhook-url: ${NOTIFY_WEBHOOK_URL:}
+  cors-origins: ${CORS_ORIGINS:http://localhost:3000}
+  seed-demo: ${SEED_DEMO:true}
