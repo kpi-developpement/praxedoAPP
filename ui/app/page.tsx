@@ -1,5 +1,7 @@
 "use client";
 
+import { CircleDot, Crosshair, Play, Plus } from "lucide-react";
+import { motion } from "motion/react";
 import Link from "next/link";
 import { useRouter } from "next/navigation";
 import { useEffect, useMemo, useState } from "react";
@@ -86,14 +88,17 @@ export default function FlowsPage() {
 
       <div className="start-cards">
         <Link href="/recorder" className="start-card primary">
+          <span className="start-icon"><CircleDot size={18} /></span>
           <strong>Enregistrer un flow</strong>
           <span>Ouvrez le site dans l'app et faites vos actions : les steps se créent tout seuls.</span>
         </Link>
         <button className="start-card" onClick={create}>
+          <span className="start-icon"><Plus size={18} /></span>
           <strong>Créer un flow vide</strong>
           <span>Ajoutez les steps vous-même, avec le scanner de page ou en collant un élément HTML.</span>
         </button>
         <Link href="/tools" className="start-card">
+          <span className="start-icon"><Crosshair size={18} /></span>
           <strong>Trouver un sélecteur</strong>
           <span>Le bookmarklet copie le sélecteur de n'importe quel élément, sur le vrai site.</span>
         </Link>
@@ -105,10 +110,12 @@ export default function FlowsPage() {
         <div className="empty-box">Aucun flow pour l'instant. Commencez par « Enregistrer un flow ».</div>
       )}
       <div className="flow-cards">
-        {flows?.map((f) => {
+        {flows?.map((f, i) => {
           const last = lastRun[f.id];
           return (
-            <div className="flow-card" key={f.id}>
+            <motion.div className="flow-card" key={f.id} layout
+                        initial={{ opacity: 0, y: 14 }} animate={{ opacity: 1, y: 0 }}
+                        transition={{ delay: Math.min(i, 10) * 0.04 }}>
               <div className="row" style={{ alignItems: "flex-start" }}>
                 <div style={{ flex: 1, minWidth: 0 }}>
                   <Link href={`/flows/${f.id}`} className="flow-name">{f.name}</Link>
@@ -127,13 +134,13 @@ export default function FlowsPage() {
                 {last && <span>dernier run {timeAgo(last.createdAt)}</span>}
               </div>
               <div className="row" style={{ marginTop: 12 }}>
-                <button className="sm primary" onClick={() => run(f)}>Lancer</button>
+                <button className="sm primary" onClick={() => run(f)}><Play size={13} /> Lancer</button>
                 <Link className="btn sm" href={`/flows/${f.id}`}>Modifier</Link>
                 <span className="spacer" />
                 <button className="sm ghost" onClick={() => duplicate(f)}>Dupliquer</button>
                 <button className="sm ghost danger" onClick={() => remove(f)}>Supprimer</button>
               </div>
-            </div>
+            </motion.div>
           );
         })}
       </div>

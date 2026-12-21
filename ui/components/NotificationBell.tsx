@@ -1,5 +1,6 @@
 "use client";
 
+import { Bell } from "lucide-react";
 import Link from "next/link";
 import { useCallback, useEffect, useRef, useState } from "react";
 
@@ -44,8 +45,8 @@ export default function NotificationBell() {
 
   return (
     <div className="bell" ref={ref} style={{ position: "relative" }}>
-      <button className="ghost" style={{ color: "#fff" }} onClick={toggle} aria-label="Notifications">
-        Notifications
+      <button className="nav-icon" onClick={toggle} aria-label="Notifications" title="Notifications">
+        <Bell size={17} />
         {unread > 0 && <span className="count">{unread}</span>}
       </button>
       {open && (
