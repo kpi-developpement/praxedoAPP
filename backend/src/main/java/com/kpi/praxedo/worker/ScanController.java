@@ -34,6 +34,12 @@ public class ScanController {
         return call(() -> worker.testSelector(request));
     }
 
+    /** Convertit un élément HTML collé (depuis l'inspecteur) en sélecteur. */
+    @PostMapping("/selector/from-html")
+    public ResponseEntity<?> selectorFromHtml(@RequestBody JsonNode request) {
+        return call(() -> worker.selectorFromHtml(request));
+    }
+
     @PostMapping("/validate")
     public ResponseEntity<?> validate(@RequestBody JsonNode definition) {
         return call(() -> worker.validate(definition));

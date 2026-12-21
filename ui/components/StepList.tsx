@@ -7,8 +7,8 @@ import type { Step } from "@/lib/types";
 
 import AddStepMenu from "./AddStepMenu";
 import ConditionEditor from "./ConditionEditor";
-import { useEditor } from "./EditorContext";
 import KeyValueEditor from "./KeyValueEditor";
+import SelectorField from "./SelectorField";
 
 interface ListProps {
   steps: Step[];
@@ -149,24 +149,12 @@ function num(v: string): number | undefined {
 }
 
 function Field({ spec, step, set }: { spec: FieldSpec; step: Step; set: (p: Partial<Step>) => void }) {
-  const editor = useEditor();
   const value = step[spec.key];
   const key = spec.key;
 
   switch (spec.kind) {
     case "selector":
-      return (
-        <label className="field wide">
-          <span>{spec.label}</span>
-          <div className="row">
-            <input className="mono" style={{ flex: 1 }} placeholder={spec.placeholder} value={(value as string) ?? ""}
-                   onChange={(e) => set({ [key]: e.target.value } as Partial<Step>)} />
-            <button className="sm" type="button" disabled={!value}
-                    onClick={() => editor.testSelector(String(value))}>Tester</button>
-          </div>
-          {spec.help && <span className="help">{spec.help}</span>}
-        </label>
-      );
+      return <SelectorField label={spec.label} placeholder={spec.placeholder} help={spec.help} step={step} set={set} />;
     case "number":
       return (
         <label className="field"><span>{spec.label}</span>

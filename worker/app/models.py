@@ -139,6 +139,10 @@ class SelectorTestRequest(BaseModel):
     waitMs: int = 1000
 
 
+class HtmlSelectorRequest(BaseModel):
+    html: str
+
+
 class ValidateRequest(BaseModel):
     flow: dict[str, Any]
 

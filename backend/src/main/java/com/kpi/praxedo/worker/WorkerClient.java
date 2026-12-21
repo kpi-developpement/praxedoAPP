@@ -47,6 +47,11 @@ public class WorkerClient {
                 .retrieve().body(JsonNode.class);
     }
 
+    public JsonNode selectorFromHtml(JsonNode request) {
+        return client.post().uri("/selector/from-html").contentType(MediaType.APPLICATION_JSON).body(request)
+                .retrieve().body(JsonNode.class);
+    }
+
     public JsonNode validate(JsonNode definition) {
         return client.post().uri("/validate").contentType(MediaType.APPLICATION_JSON)
                 .body(Map.of("flow", definition))

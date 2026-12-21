@@ -53,3 +53,12 @@ def test_scan_without_browser_returns_clear_503(monkeypatch):
     res = client.post("/scan", headers=AUTH, json={"url": "http://localhost:8000/demo/login.html"})
     assert res.status_code == 503
     assert "installez Chromium" in res.json()["detail"]
+
+
+def test_selector_from_html_endpoint():
+    res = client.post("/selector/from-html", headers=AUTH,
+                      json={"html": '<input class="button button-primary" type="submit" value="Suivant">'})
+    body = res.json()
+    assert body["ok"] is True
+    assert body["selector"] == 'input[type="submit"][value="Suivant"]'
+    assert body["action"] == "click"

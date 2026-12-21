@@ -1,4 +1,4 @@
-import type { Flow, FlowDefinition, Notification, Run, RunLog, ScanResult } from "./types";
+import type { Flow, FlowDefinition, HtmlConversion, Notification, Run, RunLog, ScanResult, SelectorTest } from "./types";
 
 const RAW_API_URL = (process.env.NEXT_PUBLIC_API_URL || "http://localhost:8080").replace(/\/$/, "");
 
@@ -65,10 +65,12 @@ export const api = {
       body: JSON.stringify({ url, sessionKey, waitForSelector: waitForSelector || null }),
     }),
   testSelector: (url: string, selector: string, sessionKey?: string) =>
-    request<{ count: number; samples: string[] }>("/api/scan/selector", {
+    request<SelectorTest>("/api/scan/selector", {
       method: "POST",
       body: JSON.stringify({ url, selector, sessionKey }),
     }),
+  selectorFromHtml: (html: string) =>
+    request<HtmlConversion>("/api/selector/from-html", { method: "POST", body: JSON.stringify({ html }) }),
   notifications: () => request<{ unread: number; items: Notification[] }>("/api/notifications"),
   readAllNotifications: () => request<void>("/api/notifications/read-all", { method: "POST" }),
   workerHealth: () => request<{ status: string }>("/api/worker/health"),
@@ -78,3 +80,6 @@ export const screenshotUrl = (runId: number, name: string) => `${apiBase()}/api/
 export const csvUrl = (runId: number, dataset: string) =>
   `${apiBase()}/api/runs/${runId}/datasets/${encodeURIComponent(dataset)}.csv`;
 export const streamUrl = (runId: number) => `${apiBase()}/api/runs/${runId}/stream`;
+
+/** Le texte collé est-il un élément HTML (« Copier l'élément » de l'inspecteur) ? */
+export const looksLikeHtml = (text?: string | null) => !!text && text.trimStart().startsWith("<") && text.includes(">");

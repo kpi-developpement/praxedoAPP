@@ -145,3 +145,30 @@ export interface ScanResult {
   frames: number;
   screenshot?: string | null;
 }
+
+export interface SelectorCandidate {
+  selector: string;
+  reason: string;
+  count?: number;
+  samples?: string[];
+}
+
+export interface HtmlConversion {
+  ok: boolean;
+  selector: string | null;
+  reason: string | null;
+  action: StepType | null;
+  description: string | null;
+  candidates: SelectorCandidate[];
+  options: { description: string; selector: string; reason: string; action: StepType | null; candidates: SelectorCandidate[] }[];
+  message: string;
+}
+
+export interface SelectorTest {
+  selector: string | null;
+  converted: boolean;
+  count: number;
+  samples: string[];
+  explanation: string;
+  candidates: SelectorCandidate[];
+}

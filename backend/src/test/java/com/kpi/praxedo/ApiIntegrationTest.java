@@ -143,6 +143,16 @@ class ApiIntegrationTest {
     }
 
     @Test
+    void selectorFromHtmlIsPassedToWorker() throws Exception {
+        org.mockito.Mockito.when(worker.selectorFromHtml(any()))
+                .thenReturn(mapper.readTree("{\"ok\":true,\"selector\":\"input[name=\\\"identifier\\\"]\"}"));
+        mvc.perform(post("/api/selector/from-html").contentType(MediaType.APPLICATION_JSON)
+                        .content("{\"html\":\"<input name=\\\"identifier\\\">\"}"))
+                .andExpect(status().isOk())
+                .andExpect(jsonPath("$.selector").value("input[name=\"identifier\"]"));
+    }
+
+    @Test
     void screenshotPathTraversalIsRejected() throws Exception {
         mvc.perform(get("/api/runs/1/screenshots/..%2F..%2Fetc%2Fpasswd")).andExpect(status().is4xxClientError());
     }

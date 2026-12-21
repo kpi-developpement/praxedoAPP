@@ -37,7 +37,8 @@ export default function FlowEditorPage() {
   const [json, setJson] = useState("");
   const [runs, setRuns] = useState<Run[]>([]);
   const [runVars, setRunVars] = useState<Record<string, string> | null>(null);
-  const [selectorRequest, setSelectorRequest] = useState<{ selector: string; nonce: number }>();
+  const [selectorRequest, setSelectorRequest] =
+    useState<{ selector: string; nonce: number; apply?: (selector: string) => void }>();
   const [busy, setBusy] = useState(false);
 
   useEffect(() => {
@@ -109,7 +110,8 @@ export default function FlowEditorPage() {
   };
 
   const editorApi = useMemo(() => ({
-    testSelector: (selector: string) => setSelectorRequest({ selector, nonce: Date.now() }),
+    testSelector: (selector: string, apply?: (selector: string) => void) =>
+      setSelectorRequest({ selector, nonce: Date.now(), apply }),
   }), []);
 
   if (!flow) return <div className="empty">Chargement…</div>;

@@ -27,7 +27,7 @@ const sel = (help?: string): FieldSpec => ({
   key: "selector",
   label: "Sélecteur",
   kind: "selector",
-  placeholder: "#id, .classe, button:has-text(\"Valider\")",
+  placeholder: "#id, .classe, ou collez l'élément HTML copié depuis l'inspecteur",
   help,
 });
 

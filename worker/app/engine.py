@@ -20,6 +20,7 @@ from dataclasses import dataclass, field
 from typing import Any, Awaitable, Callable
 
 from .driver import Driver, StepError
+from .htmlsel import convert, looks_like_html
 from .models import Condition, ErrorRule, FlowDef, Step
 from .template import render, unresolved
 
@@ -59,6 +60,7 @@ class RunContext:
     item: Any = None
     steps_done: int = 0
     watch_hits: dict[str, int] = field(default_factory=dict)
+    html_selectors: dict[str, str] = field(default_factory=dict)
 
     def scope(self) -> dict[str, Any]:
         scope = dict(self.variables)
@@ -185,8 +187,8 @@ class Engine:
         elif mode == "elements":
             if not step.selector:
                 raise RunFailed(f"Boucle {step.id}: selector manquant")
-            n = await ctx.driver.count(ctx.r(step.selector))
-            sel = ctx.r(step.selector)
+            sel = await self.selector_of(step.selector, step)
+            n = await ctx.driver.count(sel)
             iterations = [({"selector": f"{sel} >> nth={i}", "total": n}, None) for i in range(min(n, limit))]
         elif mode == "data":
             source = step.source or ""
@@ -223,6 +225,38 @@ class Engine:
             self.ctx.item = item
         await self.exec_steps(step.steps)
 
+    # ------------------------------------------------------------------ HTML collé
+
+    async def selector_of(self, raw: str | None, step: Step | None = None) -> str | None:
+        """Rend le sélecteur utilisable : remplace les {{variables}} et convertit un HTML collé."""
+        sel = self.ctx.r(raw) if raw else raw
+        if not looks_like_html(sel):
+            return sel
+        cached = self.ctx.html_selectors.get(sel)
+        if cached:
+            return cached
+        conv = convert(sel)
+        cands = conv.candidates or (conv.options[0]["candidates"] if conv.options else [])
+        if not cands:
+            raise StepError("not_found", "HTML collé non reconnu : collez un élément (clic droit > Copier l'élément)")
+        if conv.options:
+            await self.log("warn", f"Le HTML collé contient {len(conv.options)} éléments interactifs, "
+                                   f"j'utilise le premier : {conv.options[0]['description']}", step)
+        chosen = fallback = None
+        for cand in cands:
+            n = await self.ctx.driver.count(cand["selector"])
+            if n == 1:
+                chosen = cand
+                break
+            if n > 1 and fallback is None:
+                fallback = cand
+        pick = chosen or fallback or cands[0]
+        if chosen:
+            self.ctx.html_selectors[sel] = pick["selector"]
+        await self.log("info", f"HTML collé → {pick['selector']} ({pick['reason']}"
+                               f"{'' if chosen else ', pas encore unique sur la page'})", step)
+        return pick["selector"]
+
     # ------------------------------------------------------------------ conditions
 
     def describe_condition(self, cond: Condition | None) -> str:
@@ -239,9 +273,9 @@ class Engine:
         if kind == "always":
             result = True
         elif kind == "selectorExists":
-            result = await d.count(ctx.r(cond.selector or "")) > 0
+            result = await d.count(await self.selector_of(cond.selector or "")) > 0
         elif kind == "selectorVisible":
-            result = await d.is_visible(ctx.r(cond.selector or ""))
+            result = await d.is_visible(await self.selector_of(cond.selector or ""))
         elif kind == "textOnPage":
             result = (ctx.r(cond.text or "") or "").lower() in (await d.page_text()).lower()
         elif kind == "urlContains":
@@ -394,7 +428,7 @@ class Engine:
         """Exécute l'action d'un step simple. Renvoie un petit détail pour le log."""
         ctx, d, r = self.ctx, self.ctx.driver, self.ctx.r
         timeout = self.timeout_of(step)
-        sel = r(step.selector) if step.selector else None
+        sel = await self.selector_of(step.selector, step) if step.selector else None
         for text in (sel, r(step.value), r(step.url)):
             missing = unresolved(text)
             if missing:

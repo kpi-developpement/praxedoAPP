@@ -213,3 +213,30 @@ def test_disabled_steps_are_skipped():
     })
     assert status == "succeeded"
     assert ("click", "#nope") not in driver.calls
+
+
+class HtmlPageDriver(FakeDemoDriver):
+    """Page de login où seul input[name="identifier"] existe vraiment."""
+
+    async def count(self, selector):
+        if selector in {'input[name="identifier"]', 'input[type="submit"][value="Suivant"]'}:
+            return 1
+        return 0
+
+    def _exists(self, sel):
+        return sel in {'input[name="identifier"]', 'input[type="submit"][value="Suivant"]'}
+
+
+def test_pasted_html_is_converted_at_run_time():
+    status, events, driver, _ = run_flow({
+        "steps": [
+            {"id": "u", "type": "type", "value": "hachem",
+             "selector": '<input type="text" placeholder="" name="identifier" id="input27" autocomplete="username">'},
+            {"id": "n", "type": "click",
+             "selector": '<input class="button button-primary" type="submit" value="Suivant" data-type="save">'},
+        ],
+    }, driver=HtmlPageDriver())
+    assert status == "succeeded", [e.get("message") for e in events]
+    assert ("fill", 'input[name="identifier"]', "hachem") in driver.calls
+    assert ("click", 'input[type="submit"][value="Suivant"]') in driver.calls
+    assert any("HTML collé →" in e.get("message", "") for e in events)

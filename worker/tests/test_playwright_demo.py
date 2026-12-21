@@ -72,3 +72,35 @@ def test_demo_flow_end_to_end(server):
     assert len(ctx.datasets["interventions"]) == 23
     assert scan["tables"][0]["selector"] == "#interventions"
     assert any(c["selector"] == "#next" for c in scan["clickables"])
+
+
+def test_pasted_html_selectors_in_real_browser(server):
+    from app.driver import PlaywrightDriver
+
+    flow = FlowDef.model_validate({
+        "startUrl": f"{server}/login.html",
+        "settings": {"defaultDelayMs": 100},
+        "steps": [
+            {"id": "u", "type": "type", "value": "demo",
+             "selector": '<input id="username" name="username" autocomplete="off">'},
+            {"id": "p", "type": "type", "value": "pw", "selector": '<input id="password" name="password" type="password">'},
+            {"id": "b", "type": "click", "selector": '<div><button id="login-btn" type="submit">Se connecter</button></div>'},
+            {"id": "w", "type": "waitFor", "selector": "#interventions"},
+        ],
+    })
+    events: list[dict] = []
+
+    async def go():
+        async def emit(e):
+            events.append(e)
+
+        async with playwright.async_playwright() as p:
+            browser = await p.chromium.launch()
+            page = await browser.new_page()
+            status = await Engine(RunContext(run_id=2, flow=flow, driver=PlaywrightDriver(page), emit=emit)).run()
+            await browser.close()
+            return status
+
+    assert asyncio.run(go()) == "succeeded", [e.get("message") for e in events]
+    assert any("HTML collé → #login-btn" in e.get("message", "") or "HTML collé → button" in e.get("message", "")
+               for e in events)

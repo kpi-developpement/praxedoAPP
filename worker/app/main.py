@@ -18,7 +18,8 @@ from .config import config
 from .driver import PlaywrightDriver, StepError
 from .engine import Engine, RunContext
 from .events import HttpEmitter
-from .models import FlowDef, RunRequest, ScanRequest, SelectorTestRequest, ValidateRequest
+from .htmlsel import convert, looks_like_html
+from .models import FlowDef, HtmlSelectorRequest, RunRequest, ScanRequest, SelectorTestRequest, ValidateRequest
 
 logging.basicConfig(level=logging.INFO, format="%(asctime)s %(levelname)s %(name)s: %(message)s")
 log = logging.getLogger("praxedo.worker")
@@ -144,18 +145,67 @@ async def scan(req: ScanRequest):
         return result
 
 
+DESCRIBE_JS = """(els) => els.slice(0, 5).map((el) => {
+  const clean = (s) => (s || "").replace(/\\s+/g, " ").trim();
+  const attrs = ["type", "name", "id"].filter((a) => el.getAttribute(a)).map((a) => ` ${a}="${el.getAttribute(a)}"`).join("");
+  const label = clean(el.innerText || el.value || el.getAttribute("aria-label") || el.getAttribute("placeholder") || "");
+  const visible = !!(el.offsetWidth || el.offsetHeight || el.getClientRects().length);
+  return `<${el.tagName.toLowerCase()}${attrs}>` + (label ? ` « ${label.slice(0, 60)} »` : "") + (visible ? "" : " (caché)");
+})"""
+
+
+@app.post("/selector/from-html", dependencies=[Depends(require_token)])
+async def selector_from_html(req: HtmlSelectorRequest):
+    """Convertit un élément HTML collé depuis l'inspecteur en sélecteur (sans ouvrir de page)."""
+    return convert(req.html).__dict__
+
+
+def _explain(count: int, selector: str, found: list[str]) -> str:
+    if count == 0:
+        return f"Aucun élément trouvé pour {selector} sur cette page."
+    if count == 1:
+        return f"1 élément trouvé : {found[0] if found else selector}. Le step visera cet élément."
+    return (f"{count} éléments trouvés pour {selector} : le step visera le premier ({found[0] if found else '?'}). "
+            "Rendez le sélecteur plus précis si ce n'est pas le bon.")
+
+
 @app.post("/scan/selector", dependencies=[Depends(require_token)])
 async def test_selector(req: SelectorTestRequest):
-    """Teste un sélecteur sur une page : nombre d'éléments trouvés et aperçu du texte."""
+    """Teste un sélecteur (ou un HTML collé) sur une page : éléments trouvés, expliqués en français."""
     async with browsers.page(req.sessionKey, use_session=True, save_session=False) as page:
         await _open(page, req.url, req.waitMs)
-        loc = page.locator(req.selector)
-        try:
+
+        async def probe(selector: str) -> tuple[int, list[str]]:
+            loc = page.locator(selector)
             count = await loc.count()
-            texts = [t.strip()[:120] for t in (await loc.all_inner_texts())[:5]]
+            found = await loc.evaluate_all(DESCRIBE_JS) if count else []
+            return count, found
+
+        try:
+            if not looks_like_html(req.selector):
+                count, found = await probe(req.selector)
+                return {"selector": req.selector, "converted": False, "count": count, "samples": found,
+                        "explanation": _explain(count, req.selector, found), "candidates": []}
+
+            conv = convert(req.selector)
+            cands = conv.candidates or (conv.options[0]["candidates"] if conv.options else [])
+            results = []
+            for cand in cands:
+                count, found = await probe(cand["selector"])
+                results.append({**cand, "count": count, "samples": found})
+            best = next((c for c in results if c["count"] == 1), None) or \
+                next((c for c in results if c["count"] > 1), None) or (results[0] if results else None)
+            if best is None:
+                return {"selector": None, "converted": True, "count": 0, "samples": [], "candidates": [],
+                        "explanation": conv.message}
+            explanation = f"HTML collé converti en {best['selector']} ({best['reason']}). " + \
+                _explain(best["count"], best["selector"], best["samples"])
+            return {"selector": best["selector"], "converted": True, "count": best["count"],
+                    "samples": best["samples"], "explanation": explanation, "candidates": results}
+        except HTTPException:
+            raise
         except Exception as exc:  # noqa: BLE001 - sélecteur invalide
             raise HTTPException(status_code=422, detail=f"Sélecteur invalide : {str(exc).splitlines()[0]}")
-        return {"selector": req.selector, "count": count, "samples": texts}
 
 
 __all__ = ["app", "StepError"]

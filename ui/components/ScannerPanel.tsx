@@ -4,14 +4,14 @@ import { useEffect, useState } from "react";
 
 import { api } from "@/lib/api";
 import { newStep } from "@/lib/steps";
-import type { ScanResult, Step } from "@/lib/types";
+import type { ScanResult, SelectorTest, Step } from "@/lib/types";
 
 interface Props {
   defaultUrl: string;
   sessionKey?: string;
   onAddStep: (step: Step) => void;
   /** Sélecteur à tester, envoyé par le bouton « Tester » d'un step. */
-  selectorRequest?: { selector: string; nonce: number };
+  selectorRequest?: { selector: string; nonce: number; apply?: (selector: string) => void };
 }
 
 /** Scanne une page (tableaux, champs, boutons) et ajoute des steps en un clic. */
@@ -25,7 +25,8 @@ export default function ScannerPanel({ defaultUrl, sessionKey, onAddStep, select
   const [filter, setFilter] = useState("");
   const [columns, setColumns] = useState<Record<number, string[]>>({});
   const [testSel, setTestSel] = useState("");
-  const [testResult, setTestResult] = useState<string | null>(null);
+  const [testResult, setTestResult] = useState<SelectorTest | string | null>(null);
+  const [applyTo, setApplyTo] = useState<((selector: string) => void) | undefined>();
 
   useEffect(() => setUrl((u) => u || defaultUrl), [defaultUrl]);
 
@@ -42,20 +43,23 @@ export default function ScannerPanel({ defaultUrl, sessionKey, onAddStep, select
     }
   };
 
-  const test = async (selector: string) => {
+  const test = async (selector: string, apply?: (selector: string) => void) => {
     setTestSel(selector);
-    setTestResult("Test en cours…");
+    setApplyTo(() => apply);
+    if (!url) {
+      setTestResult("Mettez d'abord l'URL de la page à tester (en haut du scanner).");
+      return;
+    }
+    setTestResult("Test en cours… (le worker ouvre la page)");
     try {
-      const r = await api.testSelector(url, selector, useSession ? sessionKey : undefined);
-      setTestResult(r.count === 0 ? "0 élément trouvé" :
-        `${r.count} élément(s) trouvé(s)${r.samples.length ? " : " + r.samples.map((s) => `« ${s} »`).join(", ") : ""}`);
+      setTestResult(await api.testSelector(url, selector, useSession ? sessionKey : undefined));
     } catch (e) {
       setTestResult(`Erreur : ${(e as Error).message}`);
     }
   };
 
   useEffect(() => {
-    if (selectorRequest?.selector) test(selectorRequest.selector);
+    if (selectorRequest?.selector) test(selectorRequest.selector, selectorRequest.apply);
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [selectorRequest?.nonce]);
 
@@ -84,7 +88,37 @@ export default function ScannerPanel({ defaultUrl, sessionKey, onAddStep, select
                  placeholder="#id, .classe, text=Valider" onKeyDown={(e) => e.key === "Enter" && test(testSel)} />
           <button className="sm" onClick={() => test(testSel)} disabled={!testSel || !url}>Tester</button>
         </div>
-        {testResult && <div className="small" style={{ marginTop: 6 }}>{testResult}</div>}
+        {typeof testResult === "string" && <div className="small" style={{ marginTop: 6 }}>{testResult}</div>}
+        {testResult && typeof testResult === "object" && (
+          <div className="stack" style={{ gap: 4, marginTop: 6 }}>
+            <span className={`badge ${testResult.count === 1 ? "success" : testResult.count === 0 ? "error" : "warn"}`}
+                  style={{ whiteSpace: "normal", alignSelf: "flex-start" }}>
+              {testResult.count} élément{testResult.count > 1 ? "s" : ""}
+            </span>
+            <span className="small">{testResult.explanation}</span>
+            {testResult.samples.length > 1 && (
+              <ul className="small mono" style={{ margin: 0, paddingLeft: 18 }}>
+                {testResult.samples.map((s, i) => <li key={i}>{s}</li>)}
+              </ul>
+            )}
+            {testResult.converted && testResult.candidates.length > 1 && (
+              <table className="data small">
+                <tbody>
+                  {testResult.candidates.map((c) => (
+                    <tr key={c.selector}>
+                      <td className="mono">{c.selector}</td>
+                      <td>{c.count === 1 ? "unique" : `${c.count} trouvé(s)`}</td>
+                      <td>{applyTo && c.count ? <button className="sm" onClick={() => applyTo(c.selector)}>Utiliser</button> : null}</td>
+                    </tr>
+                  ))}
+                </tbody>
+              </table>
+            )}
+            {applyTo && testResult.selector && testResult.selector !== testSel && (
+              <div><button className="sm primary" onClick={() => applyTo(testResult.selector!)}>Mettre {testResult.selector} dans le step</button></div>
+            )}
+          </div>
+        )}
       </div>
 
       {result && (
