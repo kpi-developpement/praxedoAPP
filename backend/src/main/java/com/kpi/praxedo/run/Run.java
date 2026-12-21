@@ -13,7 +13,6 @@ import jakarta.persistence.Enumerated;
 import jakarta.persistence.GeneratedValue;
 import jakarta.persistence.GenerationType;
 import jakarta.persistence.Id;
-import jakarta.persistence.Lob;
 import jakarta.persistence.PrePersist;
 import jakarta.persistence.Table;
 
@@ -35,12 +34,10 @@ public class Run {
     @Column(nullable = false)
     private RunStatus status = RunStatus.QUEUED;
 
-    @Lob
     @Column(columnDefinition = "TEXT")
     @Convert(converter = JsonNodeConverter.class)
     private JsonNode variables;
 
-    @Lob
     @Column(columnDefinition = "TEXT")
     @Convert(converter = JsonNodeConverter.class)
     private JsonNode output;

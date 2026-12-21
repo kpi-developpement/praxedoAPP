@@ -13,7 +13,7 @@ from fastapi.middleware.cors import CORSMiddleware
 from fastapi.staticfiles import StaticFiles
 from pydantic import ValidationError
 
-from .browser import BrowserManager
+from .browser import BrowserManager, BrowserUnavailable
 from .config import config
 from .driver import PlaywrightDriver, StepError
 from .engine import Engine, RunContext
@@ -122,6 +122,13 @@ async def _open(page, url: str, wait_ms: int, wait_for: str | None = None):
             await asyncio.sleep(wait_ms / 1000)
     except Exception as exc:  # noqa: BLE001
         raise HTTPException(status_code=422, detail=f"Impossible d'ouvrir la page : {str(exc).splitlines()[0]}")
+
+
+@app.exception_handler(BrowserUnavailable)
+async def browser_unavailable(_, exc: BrowserUnavailable):
+    from fastapi.responses import JSONResponse
+
+    return JSONResponse(status_code=503, content={"detail": f"Navigateur indisponible : {exc}"})
 
 
 @app.post("/scan", dependencies=[Depends(require_token)])

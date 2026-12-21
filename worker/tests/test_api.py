@@ -40,3 +40,16 @@ def test_demo_flow_from_backend_is_valid():
 
 def test_stop_unknown_run_is_404():
     assert client.post("/runs/999/stop", headers=AUTH).status_code == 404
+
+
+def test_scan_without_browser_returns_clear_503(monkeypatch):
+    from app import main
+    from app.browser import BrowserUnavailable
+
+    async def no_browser():
+        raise BrowserUnavailable("Executable doesn't exist — installez Chromium")
+
+    monkeypatch.setattr(main.browsers, "browser", no_browser)
+    res = client.post("/scan", headers=AUTH, json={"url": "http://localhost:8000/demo/login.html"})
+    assert res.status_code == 503
+    assert "installez Chromium" in res.json()["detail"]

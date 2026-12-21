@@ -1,0 +1,237 @@
+"use client";
+
+import Link from "next/link";
+import { useParams, useRouter } from "next/navigation";
+import { useCallback, useEffect, useMemo, useState } from "react";
+
+import { EditorContext } from "@/components/EditorContext";
+import KeyValueEditor from "@/components/KeyValueEditor";
+import RulesEditor from "@/components/RulesEditor";
+import ScannerPanel from "@/components/ScannerPanel";
+import SettingsEditor from "@/components/SettingsEditor";
+import StepList from "@/components/StepList";
+import { useToast } from "@/components/useToast";
+import { api } from "@/lib/api";
+import { countSteps, previewTemplate } from "@/lib/steps";
+import type { Flow, FlowDefinition, Run } from "@/lib/types";
+
+const normalize = (d: Partial<FlowDefinition>): FlowDefinition => ({
+  ...d,
+  steps: d.steps ?? [],
+  errorRules: d.errorRules ?? [],
+  variables: d.variables ?? {},
+  settings: d.settings ?? {},
+});
+
+type Tab = "steps" | "rules" | "variables" | "settings" | "json" | "runs";
+
+export default function FlowEditorPage() {
+  const { id } = useParams<{ id: string }>();
+  const flowId = Number(id);
+  const router = useRouter();
+  const toast = useToast();
+
+  const [flow, setFlow] = useState<Flow | null>(null);
+  const [saved, setSaved] = useState<string>("");
+  const [tab, setTab] = useState<Tab>("steps");
+  const [json, setJson] = useState("");
+  const [runs, setRuns] = useState<Run[]>([]);
+  const [runVars, setRunVars] = useState<Record<string, string> | null>(null);
+  const [selectorRequest, setSelectorRequest] = useState<{ selector: string; nonce: number }>();
+  const [busy, setBusy] = useState(false);
+
+  useEffect(() => {
+    api.flow(flowId).then((f) => {
+      f.definition = normalize(f.definition);
+      setFlow(f);
+      setSaved(JSON.stringify(f));
+    }).catch((e) => toast.show(e.message, true));
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [flowId]);
+
+  useEffect(() => {
+    if (tab === "runs") api.runs(flowId).then(setRuns).catch(() => undefined);
+    if (tab === "json" && flow) setJson(JSON.stringify(flow.definition, null, 2));
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [tab]);
+
+  const dirty = flow !== null && JSON.stringify(flow) !== saved;
+
+  useEffect(() => {
+    const warn = (e: BeforeUnloadEvent) => {
+      if (dirty) e.preventDefault();
+    };
+    window.addEventListener("beforeunload", warn);
+    return () => window.removeEventListener("beforeunload", warn);
+  }, [dirty]);
+
+  const setDef = useCallback((patch: Partial<FlowDefinition>) => {
+    setFlow((f) => (f ? { ...f, definition: { ...f.definition, ...patch } } : f));
+  }, []);
+
+  const save = async (): Promise<boolean> => {
+    if (!flow) return false;
+    setBusy(true);
+    try {
+      const updated = await api.saveFlow(flow);
+      updated.definition = normalize(updated.definition);
+      setFlow(updated);
+      setSaved(JSON.stringify(updated));
+      toast.show("Flow enregistré");
+      return true;
+    } catch (e) {
+      toast.show(`Enregistrement impossible : ${(e as Error).message}`, true);
+      return false;
+    } finally {
+      setBusy(false);
+    }
+  };
+
+  const validate = async () => {
+    if (!flow) return;
+    try {
+      const r = await api.validate(flow.definition);
+      toast.show(r.ok ? "Flow valide" : r.errors.map((e) => `${e.path}: ${e.message}`).join(" · "), !r.ok);
+    } catch (e) {
+      toast.show(`Validation impossible : ${(e as Error).message}`, true);
+    }
+  };
+
+  const run = async (variables?: Record<string, string>) => {
+    if (!flow) return;
+    if (dirty && !(await save())) return;
+    try {
+      const r = await api.startRun(flow.id, variables);
+      router.push(`/runs/${r.id}`);
+    } catch (e) {
+      toast.show((e as Error).message, true);
+    }
+  };
+
+  const editorApi = useMemo(() => ({
+    testSelector: (selector: string) => setSelectorRequest({ selector, nonce: Date.now() }),
+  }), []);
+
+  if (!flow) return <div className="empty">Chargement…</div>;
+  const def = flow.definition;
+  const vars = def.variables ?? {};
+  const scanUrl = previewTemplate(def.startUrl ?? "", vars as Record<string, string>);
+
+  return (
+    <EditorContext.Provider value={editorApi}>
+      <div className="page-head">
+        <Link href="/">← Flows</Link>
+        <input value={flow.name} onChange={(e) => setFlow({ ...flow, name: e.target.value })}
+               style={{ fontSize: 18, fontWeight: 600, width: 380 }} />
+        {dirty && <span className="badge warn">modifié</span>}
+        <span className="grow" />
+        <button onClick={validate}>Vérifier</button>
+        <button onClick={save} disabled={!dirty || busy}>Enregistrer</button>
+        <button className="primary"
+                onClick={() => (Object.keys(vars).length ? setRunVars({ ...(vars as Record<string, string>) }) : run())}>
+          Lancer
+        </button>
+      </div>
+
+      {runVars && (
+        <div className="card" style={{ marginBottom: 16 }}>
+          <h2>Variables pour ce run</h2>
+          <p className="help">Les valeurs changées ici ne servent que pour ce run.</p>
+          <KeyValueEditor value={runVars} onChange={setRunVars} />
+          <div className="row end" style={{ marginTop: 12 }}>
+            <button onClick={() => setRunVars(null)}>Annuler</button>
+            <button className="primary" onClick={() => run(runVars)}>Lancer le run</button>
+          </div>
+        </div>
+      )}
+
+      <div className="grid-2">
+        <div className="card">
+          <div className="fields" style={{ marginBottom: 16 }}>
+            <label className="field wide"><span>Page de départ (optionnel, accepte les {"{{variables}}"})</span>
+              <input className="mono" placeholder="https://app.exemple.com/login" value={def.startUrl ?? ""}
+                     onChange={(e) => setDef({ startUrl: e.target.value })} />
+            </label>
+            <label className="field wide"><span>Description</span>
+              <input value={flow.description ?? ""} onChange={(e) => setFlow({ ...flow, description: e.target.value })} />
+            </label>
+          </div>
+
+          <div className="tabs">
+            {([
+              ["steps", `Steps (${countSteps(def.steps)})`],
+              ["rules", `Règles d'erreur (${def.errorRules?.length ?? 0})`],
+              ["variables", `Variables (${Object.keys(vars).length})`],
+              ["settings", "Réglages"],
+              ["json", "JSON"],
+              ["runs", "Exécutions"],
+            ] as [Tab, string][]).map(([t, label]) => (
+              <button key={t} className={tab === t ? "active" : ""} onClick={() => setTab(t)}>{label}</button>
+            ))}
+          </div>
+
+          {tab === "steps" && <StepList steps={def.steps} onChange={(steps) => setDef({ steps })} />}
+          {tab === "rules" && <RulesEditor rules={def.errorRules ?? []} onChange={(errorRules) => setDef({ errorRules })} />}
+          {tab === "variables" && (
+            <div className="stack">
+              <p className="help" style={{ margin: 0 }}>
+                Utilisables partout avec {"{{nom}}"}. Aussi disponibles : {"{{loop.number}}"}, {"{{loop.selector}}"},
+                {" {{item.Colonne}}"}, {"{{datasets.nom|count}}"}, {"{{run.id}}"}.
+              </p>
+              <KeyValueEditor value={vars as Record<string, string>} onChange={(variables) => setDef({ variables })} />
+            </div>
+          )}
+          {tab === "settings" && <SettingsEditor value={def.settings ?? {}} onChange={(settings) => setDef({ settings })} />}
+          {tab === "json" && (
+            <div className="stack">
+              <textarea className="mono" style={{ minHeight: 420 }} value={json} onChange={(e) => setJson(e.target.value)} />
+              <div className="row end">
+                <button onClick={() => navigator.clipboard?.writeText(json)}>Copier</button>
+                <button className="primary" onClick={() => {
+                  try {
+                    const parsed = JSON.parse(json) as Partial<FlowDefinition>;
+                    setFlow({ ...flow, definition: normalize(parsed) });
+                    toast.show("JSON appliqué (pensez à enregistrer)");
+                  } catch (e) {
+                    toast.show(`JSON invalide : ${(e as Error).message}`, true);
+                  }
+                }}>Appliquer</button>
+              </div>
+            </div>
+          )}
+          {tab === "runs" && (
+            <table className="data">
+              <thead><tr><th>#</th><th>Statut</th><th>Steps</th><th>Début</th><th>Erreur</th></tr></thead>
+              <tbody>
+                {runs.map((r) => (
+                  <tr key={r.id}>
+                    <td><Link href={`/runs/${r.id}`}>#{r.id}</Link></td>
+                    <td><span className={`badge ${r.status}`}>{r.status}</span></td>
+                    <td>{r.stepsDone}</td>
+                    <td className="small">{r.createdAt ? new Date(r.createdAt).toLocaleString("fr-FR") : ""}</td>
+                    <td className="small">{r.error}</td>
+                  </tr>
+                ))}
+                {runs.length === 0 && <tr><td colSpan={5} className="empty">Aucune exécution</td></tr>}
+              </tbody>
+            </table>
+          )}
+        </div>
+
+        <aside className="card sticky">
+          <ScannerPanel
+            defaultUrl={scanUrl}
+            sessionKey={`flow-${flow.id}`}
+            selectorRequest={selectorRequest}
+            onAddStep={(step) => {
+              setDef({ steps: [...def.steps, step] });
+              setTab("steps");
+              toast.show("Step ajouté à la fin du flow");
+            }}
+          />
+        </aside>
+      </div>
+      {toast.node}
+    </EditorContext.Provider>
+  );
+}

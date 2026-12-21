@@ -1,0 +1,147 @@
+export type StepType =
+  | "navigate" | "click" | "type" | "select" | "press" | "hover" | "scroll"
+  | "wait" | "waitFor" | "extract" | "extractTable" | "extractList"
+  | "setVariable" | "screenshot" | "refresh" | "script" | "notify"
+  | "loop" | "if" | "break" | "assert";
+
+export type ConditionKind =
+  | "selectorExists" | "selectorVisible" | "textOnPage" | "urlContains"
+  | "variableEquals" | "variableContains" | "variableNotEmpty" | "always";
+
+export interface Condition {
+  kind: ConditionKind;
+  selector?: string;
+  text?: string;
+  variable?: string;
+  value?: string;
+  negate?: boolean;
+}
+
+export interface Step {
+  id: string;
+  type: StepType;
+  label?: string;
+  enabled?: boolean;
+  selector?: string;
+  value?: string;
+  url?: string;
+  key?: string;
+  script?: string;
+  message?: string;
+  level?: "info" | "success" | "warn" | "error";
+  attribute?: string;
+  saveAs?: string;
+  dataset?: string;
+  columns?: string[];
+  fields?: Record<string, string>;
+  append?: boolean;
+  ms?: number;
+  state?: "visible" | "attached" | "hidden" | "detached";
+  mode?: "count" | "while" | "elements" | "data";
+  times?: number;
+  maxIterations?: number;
+  source?: string;
+  condition?: Condition;
+  steps?: Step[];
+  then?: Step[];
+  else?: Step[];
+  delayBeforeMs?: number;
+  delayAfterMs?: number;
+  timeoutMs?: number;
+  retries?: number;
+  onError?: "inherit" | "retry" | "refresh" | "skip" | "stop";
+}
+
+export type ErrorKind = "any" | "timeout" | "not_found" | "navigation" | "script" | "assertion";
+
+export interface ErrorRule {
+  name: string;
+  watch?: boolean;
+  kinds?: ErrorKind[];
+  textOnPage?: string;
+  selectorVisible?: string;
+  urlContains?: string;
+  notify?: boolean;
+  message?: string;
+  refresh?: boolean;
+  waitMs?: number;
+  then?: "retry" | "skip" | "stop";
+  maxAttempts?: number;
+}
+
+export interface FlowSettings {
+  defaultDelayMs?: number;
+  stepTimeoutMs?: number;
+  screenshotOnError?: boolean;
+  reuseSession?: boolean;
+  notifyOnFinish?: boolean;
+  notifyOnFailure?: boolean;
+  webhookUrl?: string;
+  viewportWidth?: number;
+  viewportHeight?: number;
+}
+
+export interface FlowDefinition {
+  startUrl?: string;
+  steps: Step[];
+  errorRules?: ErrorRule[];
+  variables?: Record<string, string>;
+  settings?: FlowSettings;
+}
+
+export interface Flow {
+  id: number;
+  name: string;
+  description?: string;
+  definition: FlowDefinition;
+  createdAt?: string;
+  updatedAt?: string;
+}
+
+export type RunStatus = "QUEUED" | "RUNNING" | "SUCCEEDED" | "FAILED" | "STOPPED";
+
+export interface Run {
+  id: number;
+  flowId: number;
+  flowName: string;
+  status: RunStatus;
+  error?: string;
+  stepsDone: number;
+  variables?: Record<string, unknown>;
+  output?: { datasets?: Record<string, Record<string, string>[]>; variables?: Record<string, unknown> };
+  createdAt?: string;
+  startedAt?: string;
+  finishedAt?: string;
+}
+
+export interface RunLog {
+  id: number;
+  runId: number;
+  ts: string;
+  level: "info" | "warn" | "error" | "debug";
+  stepId?: string;
+  stepType?: string;
+  message: string;
+  screenshot?: string;
+}
+
+export interface Notification {
+  id: number;
+  runId?: number;
+  flowId?: number;
+  level: string;
+  title: string;
+  message?: string;
+  read: boolean;
+  createdAt: string;
+}
+
+export interface ScanResult {
+  title: string;
+  url: string;
+  tables: { selector: string; caption: string; headers: string[]; rowCount: number; sample: string[][] }[];
+  inputs: { selector: string; tag: string; type: string; name: string; label: string; placeholder: string; options?: string[] }[];
+  clickables: { selector: string; textSelector: string | null; tag: string; text: string; href: string }[];
+  frames: number;
+  screenshot?: string | null;
+}

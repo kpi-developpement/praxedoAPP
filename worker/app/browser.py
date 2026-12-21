@@ -15,6 +15,10 @@ log = logging.getLogger("praxedo.worker.browser")
 _SAFE_KEY = re.compile(r"[^a-zA-Z0-9_-]")
 
 
+class BrowserUnavailable(RuntimeError):
+    """Chromium ne peut pas être lancé (pas installé, ou dépendances système manquantes)."""
+
+
 class BrowserManager:
     def __init__(self):
         self._playwright: Any = None
@@ -28,9 +32,15 @@ class BrowserManager:
 
                 if self._playwright is None:
                     self._playwright = await async_playwright().start()
-                self._browser = await self._playwright.chromium.launch(
-                    headless=config.headless, channel=config.browser_channel
-                )
+                try:
+                    self._browser = await self._playwright.chromium.launch(
+                        headless=config.headless, channel=config.browser_channel
+                    )
+                except Exception as exc:  # noqa: BLE001
+                    first = str(exc).strip().splitlines()[0] if str(exc).strip() else type(exc).__name__
+                    raise BrowserUnavailable(
+                        f"{first} — installez Chromium avec « playwright install chromium »"
+                    ) from exc
                 log.info("Chromium lancé (headless=%s)", config.headless)
             return self._browser
 
