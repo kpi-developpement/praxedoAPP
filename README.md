@@ -44,7 +44,7 @@ docker compose up -d --build
 |---|---|---|
 | UI (à ouvrir dans le navigateur) | 2635 | `UI_PORT` |
 | Backend (appelé par le navigateur) | 7322 | `BACKEND_PORT` |
-| Worker + site de démo (`/demo/`) | 1236 | `WORKER_PORT` |
+| Worker + site de démo (`/demo/`) + enregistreur (WebSocket) | 1236 | `WORKER_PORT` |
 | PostgreSQL | non exposé | `POSTGRES_DB`, `POSTGRES_USER`, `POSTGRES_PASSWORD` |
 
 Sur le serveur : http://10.10.10.25:2635. Les conteneurs et volumes s'appellent `praxedo-*` pour ne pas
@@ -79,24 +79,35 @@ Les trois parties partagent le secret `WORKER_TOKEN` (défaut de dev : `dev-toke
 ## Utilisation
 
 1. **Créer un flow**, mettre la page de départ.
-2. **Trouver les sélecteurs** :
+2. **Enregistreur** (menu Enregistreur) : le worker ouvre le site et l'affiche en direct dans l'app.
+   - *Sélectionner* : cliquez un élément, un menu propose Cliquer, Saisir, Choisir, Extraire le texte,
+     Extraire le tableau, Attendre, Survoler. Le step est ajouté avec un sélecteur solide (même moteur que le HTML collé).
+   - *Naviguer + Enregistrer* : utilisez le site normalement ; chaque clic, saisie, choix ou Entrée devient un step,
+     avec le délai réel entre deux actions (5 s max). Un mot de passe n'est jamais lu : il devient la variable `{{motDePasse}}`.
+   - Puis « Créer le flow » ou « Ajouter à » un flow existant (sa session/cookies est réutilisée).
+   - L'UI se connecte au worker en WebSocket : le port du worker (1236) doit être joignable depuis le navigateur
+     (`NEXT_PUBLIC_WORKER_URL`, par défaut `:1236`).
+3. **Trouver les sélecteurs** à la main :
+   - **Coller l'élément HTML** (inspecteur > clic droit > Copier l'élément) dans le champ Sélecteur : il est converti
+     en sélecteur solide (attributs de test, name, id stable, type+texte du bouton...), les ids générés comme `input27`
+     sont écartés, et le type de step conseillé est proposé.
    - **Scanner** (panneau de droite) : le worker ouvre la page et liste tableaux (avec leurs colonnes à cocher),
      champs et boutons, avec un sélecteur proposé. Un clic ajoute le step (extraire le tableau, saisir, cliquer…).
    - **Bookmarklet « Sélecteur »** (page Outils) : à mettre dans les favoris ; sur le vrai site, même connecté,
      survoler + cliquer copie le sélecteur. Shift+clic = tableau parent.
    - Ou l'inspecteur du navigateur (`#id`, `.classe`, `button:has-text("Valider")`, `xpath=...`).
    - Bouton **Tester** : compte les éléments trouvés sur la page.
-3. **Timing** : attente par défaut entre deux actions (Réglages) + attente avant/après et timeout par step.
-4. **Boucles** : N fois, tant que (condition), pour chaque élément trouvé (`{{loop.selector}}`),
+4. **Timing** : attente par défaut entre deux actions (Réglages) + attente avant/après et timeout par step.
+5. **Boucles** : N fois, tant que (condition), pour chaque élément trouvé (`{{loop.selector}}`),
    pour chaque ligne d'un dataset (`{{item.Colonne}}`). Step « Sortir de la boucle ».
-5. **Conditions** : Si/Sinon et Vérifier, sur élément présent/visible, texte dans la page, URL, variable.
-6. **Variables** : `{{nom}}` partout ; modifiables au lancement. Aussi `{{loop.number}}`, `{{datasets.x|count}}`, `{{run.id}}`.
-7. **Règles d'erreur** (le moniteur) : quand une erreur arrive (introuvable, timeout, page inaccessible…)
+6. **Conditions** : Si/Sinon et Vérifier, sur élément présent/visible, texte dans la page, URL, variable.
+7. **Variables** : `{{nom}}` partout ; modifiables au lancement. Aussi `{{loop.number}}`, `{{datasets.x|count}}`, `{{run.id}}`.
+8. **Règles d'erreur** (le moniteur) : quand une erreur arrive (introuvable, timeout, page inaccessible…)
    ou quand la page montre un signe d'erreur (règle « surveillance » : texte, élément, URL), alors
    notifier / rafraîchir / attendre, puis refaire le step, continuer ou arrêter, avec un nombre max de tentatives.
    Ordre : `onError` du step → `retries` du step → première règle du flow qui correspond → arrêt du run.
-8. **Notifications** : cloche dans l'UI + webhook (Slack, Teams, Discord, Google Chat) global ou par flow.
-9. **Résultats** : logs en direct avec captures d'écran à chaque erreur, données extraites, export CSV (`;`, Excel FR).
+9. **Notifications** : cloche dans l'UI + webhook (Slack, Teams, Discord, Google Chat) global ou par flow.
+10. **Résultats** : logs en direct avec captures d'écran à chaque erreur, données extraites, export CSV (`;`, Excel FR).
 
 Sites avec connexion : mettez les steps de login au début du flow (identifiants en variables), ou cochez
 « Garder la session » dans Réglages. Après un run, le scanner peut réutiliser la session du flow pour
@@ -141,6 +152,6 @@ et construit aussi les images Docker, lance la pile avec `docker compose` et vé
 - Les variables (y compris mots de passe) sont stockées en clair dans le flow : prévoir un coffre de secrets.
 - Pas de planification (cron) : les runs se lancent à la main ou via l'API.
 - Le contenu des iframes n'est pas scanné ; pas de gestion des téléchargements/uploads de fichiers.
-- Pas d'enregistreur (« record ») qui crée les steps en cliquant sur le site ; le scanner et le bookmarklet couvrent la v1.
+- Enregistreur : pas d'iframes ni d'onglets multiples ; glisser-déposer non enregistré.
 - Notifications : app + webhook ; e-mail à ajouter.
 - Le bookmarklet (`ui/public/picker.js`) contient une copie de `worker/app/js/selector.js` ; un test vérifie qu'elles restent identiques.

@@ -153,6 +153,22 @@ class ApiIntegrationTest {
     }
 
     @Test
+    @SuppressWarnings("unchecked")
+    void recorderSessionUsesTheFlowSession() throws Exception {
+        org.mockito.Mockito.when(worker.startRecorder(any()))
+                .thenReturn(mapper.readTree("{\"id\":\"abc\",\"key\":\"k\"}"));
+        mvc.perform(post("/api/recorder/sessions").contentType(MediaType.APPLICATION_JSON)
+                        .content("{\"url\":\"https://exemple.com\",\"flowId\":4}"))
+                .andExpect(status().isOk())
+                .andExpect(jsonPath("$.id").value("abc"));
+        ArgumentCaptor<Map<String, Object>> req = ArgumentCaptor.forClass(Map.class);
+        verify(worker).startRecorder(req.capture());
+        assertThat(req.getValue().get("sessionKey")).isEqualTo("flow-4");
+        mvc.perform(post("/api/recorder/sessions").contentType(MediaType.APPLICATION_JSON).content("{}"))
+                .andExpect(status().isBadRequest());
+    }
+
+    @Test
     void screenshotPathTraversalIsRejected() throws Exception {
         mvc.perform(get("/api/runs/1/screenshots/..%2F..%2Fetc%2Fpasswd")).andExpect(status().is4xxClientError());
     }

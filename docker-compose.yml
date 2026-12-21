@@ -63,6 +63,8 @@ services:
       args:
         # ":7322" = même machine que la page, port 7322. Mettre une URL complète si le backend est ailleurs.
         NEXT_PUBLIC_API_URL: ${NEXT_PUBLIC_API_URL:-:7322}
+        # Adresse du worker pour l'enregistreur en direct (WebSocket), ":1236" = même machine que la page.
+        NEXT_PUBLIC_WORKER_URL: ${NEXT_PUBLIC_WORKER_URL:-:1236}
     container_name: praxedo-ui
     depends_on:
       - backend

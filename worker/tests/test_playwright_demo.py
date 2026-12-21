@@ -104,3 +104,60 @@ def test_pasted_html_selectors_in_real_browser(server):
     assert asyncio.run(go()) == "succeeded", [e.get("message") for e in events]
     assert any("HTML collé → #login-btn" in e.get("message", "") or "HTML collé → button" in e.get("message", "")
                for e in events)
+
+
+def test_recorder_in_real_browser(server):
+    from app.recorder import RecorderSession
+
+    class FakeWs:
+        def __init__(self):
+            self.messages: list[dict] = []
+
+        async def send_json(self, m):
+            self.messages.append(m)
+
+    async def go():
+        async with playwright.async_playwright() as p:
+            browser = await p.chromium.launch()
+            rec = RecorderSession(None)
+            ws = FakeWs()
+            rec.ws = ws
+            await rec.start(browser, f"{server}/login.html", None)
+            page = rec.page
+
+            async def center(sel):
+                box = await page.locator(sel).bounding_box()
+                return box["x"] + box["width"] / 2, box["y"] + box["height"] / 2
+
+            # mode sélection : décrit le bouton sans cliquer
+            x, y = await center("#login-btn")
+            await rec.recorder.handle({"type": "click", "x": x, "y": y})
+            picked = [m for m in ws.messages if m["type"] == "picked"][-1]["element"]
+
+            # mode enregistrement : login complet
+            await rec.recorder.handle({"type": "mode", "mode": "navigate", "record": True})
+            x, y = await center("#username")
+            await rec.recorder.handle({"type": "click", "x": x, "y": y})
+            for ch in "demo":
+                await rec.recorder.handle({"type": "key", "key": ch})
+            await rec.recorder.handle({"type": "key", "key": "Tab"})
+            for ch in "pw":
+                await rec.recorder.handle({"type": "key", "key": ch})
+            x, y = await center("#login-btn")
+            await rec.recorder.handle({"type": "click", "x": x, "y": y})
+            await page.wait_for_url("**/interventions.html*")
+            await asyncio.sleep(0.5)
+            await rec.close(None)
+            await browser.close()
+            return picked, ws.messages
+
+    picked, messages = asyncio.run(go())
+    assert picked["selector"] == "#login-btn"
+    assert picked["action"] == "click"
+    steps = [m["step"] for m in messages if m["type"] == "step"]
+    assert [(s["type"], s["selector"], s.get("value")) for s in steps] == [
+        ("type", 'input[name="username"]', "demo"),
+        ("type", 'input[name="password"]', "{{motDePasse}}"),
+        ("click", "#login-btn", None),
+    ]
+    assert any(m["type"] == "frame" for m in messages)

@@ -8,7 +8,7 @@ import logging
 from contextlib import asynccontextmanager
 from pathlib import Path
 
-from fastapi import Depends, FastAPI, Header, HTTPException
+from fastapi import Depends, FastAPI, Header, HTTPException, WebSocket, WebSocketDisconnect
 from fastapi.middleware.cors import CORSMiddleware
 from fastapi.staticfiles import StaticFiles
 from pydantic import ValidationError
@@ -19,13 +19,16 @@ from .driver import PlaywrightDriver, StepError
 from .engine import Engine, RunContext
 from .events import HttpEmitter
 from .htmlsel import convert, looks_like_html
-from .models import FlowDef, HtmlSelectorRequest, RunRequest, ScanRequest, SelectorTestRequest, ValidateRequest
+from .recorder import RecorderSession
+from .models import FlowDef, HtmlSelectorRequest, RecorderRequest, RunRequest, ScanRequest, SelectorTestRequest, ValidateRequest
 
 logging.basicConfig(level=logging.INFO, format="%(asctime)s %(levelname)s %(name)s: %(message)s")
 log = logging.getLogger("praxedo.worker")
 
 browsers = BrowserManager()
 runs: dict[int, tuple[asyncio.Task, asyncio.Event]] = {}
+recorders: dict[str, RecorderSession] = {}
+MAX_RECORDERS = 2
 run_slots = asyncio.Semaphore(config.max_concurrent_runs)
 
 
@@ -35,6 +38,8 @@ async def lifespan(_: FastAPI):
     for task, stop in list(runs.values()):
         stop.set()
         task.cancel()
+    for rec in list(recorders.values()):
+        await rec.close(None)
     await browsers.close()
 
 
@@ -206,6 +211,77 @@ async def test_selector(req: SelectorTestRequest):
             raise
         except Exception as exc:  # noqa: BLE001 - sélecteur invalide
             raise HTTPException(status_code=422, detail=f"Sélecteur invalide : {str(exc).splitlines()[0]}")
+
+
+# ---------------------------------------------------------------- enregistreur en direct
+
+def _state_path(rec: RecorderSession) -> str | None:
+    path = browsers.session_path(rec.session_key)
+    return str(path) if path else None
+
+
+async def _close_recorder(rec_id: str):
+    rec = recorders.pop(rec_id, None)
+    if rec is None:
+        return
+    path = browsers.session_path(rec.session_key)
+    if path:
+        path.parent.mkdir(parents=True, exist_ok=True)
+    await rec.close(str(path) if path else None)
+
+
+async def _close_if_unused(rec_id: str, delay: float = 120):
+    await asyncio.sleep(delay)
+    rec = recorders.get(rec_id)
+    if rec is not None and rec.ws is None:
+        await _close_recorder(rec_id)
+
+
+@app.post("/recorder/sessions", dependencies=[Depends(require_token)])
+async def start_recorder(req: RecorderRequest):
+    """Ouvre une page dans Chromium pour l'enregistreur. L'app s'y connecte ensuite en WebSocket avec la clé."""
+    if len(recorders) >= MAX_RECORDERS:
+        oldest = min(recorders.values(), key=lambda r: r.created)
+        await _close_recorder(oldest.id)
+    rec = RecorderSession(req.sessionKey)
+    browser = await browsers.browser()
+    state = browsers.session_path(req.sessionKey)
+    await rec.start(browser, req.url, str(state) if state and state.exists() else None)
+    recorders[rec.id] = rec
+    asyncio.create_task(_close_if_unused(rec.id))
+    return {"id": rec.id, "key": rec.key}
+
+
+@app.delete("/recorder/sessions/{rec_id}", dependencies=[Depends(require_token)])
+async def stop_recorder(rec_id: str):
+    await _close_recorder(rec_id)
+    return {"closed": True}
+
+
+@app.websocket("/recorder/ws/{rec_id}")
+async def recorder_ws(ws: WebSocket, rec_id: str, key: str = ""):
+    rec = recorders.get(rec_id)
+    if rec is None or not hmac.compare_digest(key, rec.key):
+        await ws.close(code=4403)
+        return
+    await ws.accept()
+    rec.ws = ws
+    await rec.send({"type": "ready", "url": rec.page.url, "width": 1280, "height": 800})
+    shot = await rec.screenshot()
+    if shot:
+        await rec.send({"type": "frame", "data": shot, "width": 1280, "height": 800})
+    try:
+        while True:
+            msg = await ws.receive_json()
+            try:
+                await rec.recorder.handle(msg)
+            except Exception as exc:  # noqa: BLE001 - on garde la session ouverte
+                await rec.send({"type": "error", "message": str(exc).splitlines()[0][:300]})
+    except WebSocketDisconnect:
+        pass
+    finally:
+        rec.ws = None
+        await _close_recorder(rec_id)
 
 
 __all__ = ["app", "StepError"]

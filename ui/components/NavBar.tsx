@@ -7,6 +7,7 @@ import NotificationBell from "./NotificationBell";
 
 const LINKS = [
   { href: "/", label: "Flows" },
+  { href: "/recorder", label: "Enregistreur" },
   { href: "/runs", label: "Exécutions" },
   { href: "/tools", label: "Outils" },
 ];

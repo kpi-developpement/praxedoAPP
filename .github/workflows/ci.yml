@@ -83,6 +83,30 @@ jobs:
           curl -fs http://localhost:7322/api/runs/$RUN | jq '{status, error, stepsDone, rows: (.output.datasets.interventions | length)}'
           test "$STATUS" = "SUCCEEDED"
           test "$(curl -fs http://localhost:7322/api/runs/$RUN | jq '.output.datasets.interventions | length')" = "23"
+      - name: Enregistreur en direct (session + WebSocket + image de la page)
+        run: |
+          pip install websockets==13.1
+          SESSION=$(curl -fs -X POST -H 'Content-Type: application/json' \
+            -d '{"url":"http://localhost:8000/demo/login.html"}' http://localhost:7322/api/recorder/sessions)
+          echo "$SESSION" | jq '{id}'
+          python3 - "$SESSION" <<'PY'
+          import asyncio, json, sys
+          import websockets
+          s = json.loads(sys.argv[1])
+          async def main():
+              url = f"ws://localhost:1236/recorder/ws/{s['id']}?key={s['key']}"
+              async with websockets.connect(url, max_size=None) as ws:
+                  seen = set()
+                  while not {"ready", "frame"} <= seen:
+                      seen.add(json.loads(await asyncio.wait_for(ws.recv(), 20))["type"])
+                  await ws.send(json.dumps({"type": "inspect", "x": 640, "y": 200}))
+                  while True:
+                      m = json.loads(await asyncio.wait_for(ws.recv(), 20))
+                      if m["type"] == "picked":
+                          print("picked:", (m["element"] or {}).get("selector"))
+                          break
+          asyncio.run(main())
+          PY
       - name: Logs en cas d'échec
         if: failure()
         run: docker compose logs --tail=200

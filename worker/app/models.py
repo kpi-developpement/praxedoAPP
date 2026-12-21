@@ -139,6 +139,11 @@ class SelectorTestRequest(BaseModel):
     waitMs: int = 1000
 
 
+class RecorderRequest(BaseModel):
+    url: str
+    sessionKey: str | None = None
+
+
 class HtmlSelectorRequest(BaseModel):
     html: str
 

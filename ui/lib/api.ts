@@ -10,6 +10,14 @@ export function apiBase(): string {
   return resolveApiUrl(RAW_API_URL, typeof window === "undefined" ? undefined : window.location);
 }
 
+const RAW_WORKER_URL = (process.env.NEXT_PUBLIC_WORKER_URL || "http://localhost:8000").replace(/\/$/, "");
+
+/** Adresse WebSocket de l'enregistreur sur le worker (":1236" = même machine que la page). */
+export function recorderSocketUrl(id: string, key: string): string {
+  const base = resolveApiUrl(RAW_WORKER_URL, typeof window === "undefined" ? undefined : window.location);
+  return `${base.replace(/^http/, "ws")}/recorder/ws/${id}?key=${encodeURIComponent(key)}`;
+}
+
 export function resolveApiUrl(raw: string, location?: { protocol: string; hostname: string }): string {
   if (!raw.startsWith(":")) return raw;
   if (!location) return `http://localhost${raw}`;
@@ -71,6 +79,12 @@ export const api = {
     }),
   selectorFromHtml: (html: string) =>
     request<HtmlConversion>("/api/selector/from-html", { method: "POST", body: JSON.stringify({ html }) }),
+  startRecorder: (url: string, flowId?: number) =>
+    request<{ id: string; key: string }>("/api/recorder/sessions", {
+      method: "POST",
+      body: JSON.stringify({ url, flowId: flowId ?? null }),
+    }),
+  stopRecorder: (id: string) => request<void>(`/api/recorder/sessions/${id}`, { method: "DELETE" }),
   notifications: () => request<{ unread: number; items: Notification[] }>("/api/notifications"),
   readAllNotifications: () => request<void>("/api/notifications/read-all", { method: "POST" }),
   workerHealth: () => request<{ status: string }>("/api/worker/health"),

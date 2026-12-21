@@ -52,6 +52,15 @@ public class WorkerClient {
                 .retrieve().body(JsonNode.class);
     }
 
+    public JsonNode startRecorder(Map<String, Object> request) {
+        return client.post().uri("/recorder/sessions").contentType(MediaType.APPLICATION_JSON).body(request)
+                .retrieve().body(JsonNode.class);
+    }
+
+    public void stopRecorder(String id) {
+        client.delete().uri("/recorder/sessions/{id}", id).retrieve().toBodilessEntity();
+    }
+
     public JsonNode validate(JsonNode definition) {
         return client.post().uri("/validate").contentType(MediaType.APPLICATION_JSON)
                 .body(Map.of("flow", definition))
