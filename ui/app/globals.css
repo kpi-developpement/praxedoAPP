@@ -232,3 +232,119 @@ details.advanced summary { cursor: pointer; font-size: 12px; color: var(--muted)
 .flow-name { font-weight: 600; font-size: 15px; color: var(--text); }
 .flow-desc { display: -webkit-box; -webkit-line-clamp: 2; -webkit-box-orient: vertical; overflow: hidden; }
 .flow-facts { display: flex; gap: 14px; flex-wrap: wrap; }
+
+/* ===================================================================== */
+/* Design « vivant » : fond interactif, boutons et champs qui changent de forme au survol */
+/* ===================================================================== */
+:root {
+  --grad: linear-gradient(135deg, #2457d6 0%, #5b4bff 55%, #8b5cf6 100%);
+  --glow: 0 8px 24px rgba(70, 80, 255, .28);
+  --ease: cubic-bezier(.2, .8, .2, 1);
+}
+body { background: radial-gradient(1200px 600px at 10% -10%, #e9eefc 0%, transparent 60%),
+  radial-gradient(900px 500px at 110% 10%, #efe9fd 0%, transparent 55%), var(--bg); min-height: 100vh; }
+.fx-bg { position: fixed; inset: 0; z-index: 0; pointer-events: none; }
+body::before { content: ""; position: fixed; inset: 0; z-index: 0; pointer-events: none;
+  background: radial-gradient(420px circle at var(--cx, -999px) var(--cy, -999px), rgba(91, 75, 255, .08), transparent 60%); }
+.page, .topbar, .dock, .dock-pill { position: relative; z-index: 1; }
+.topbar { position: sticky; background: rgba(17, 22, 34, .82); backdrop-filter: blur(12px); -webkit-backdrop-filter: blur(12px);
+  border-bottom: 1px solid rgba(255,255,255,.06); }
+.topbar .brand { background: linear-gradient(90deg, #fff, #b9c6ff); -webkit-background-clip: text; background-clip: text; color: transparent; }
+.topbar nav a { transition: background .25s var(--ease), border-radius .35s var(--ease), transform .25s var(--ease); }
+.topbar nav a:hover { border-radius: 999px; transform: translateY(-1px); }
+.topbar nav a.active { background: rgba(255,255,255,.14); border-radius: 999px; }
+
+/* surfaces en verre léger */
+.card, .flow-card, .start-card, .summary { background: rgba(255, 255, 255, .86); backdrop-filter: blur(6px); -webkit-backdrop-filter: blur(6px); }
+
+/* boutons : magnétiques, deviennent des pilules au survol */
+button, .btn {
+  transform: translate(var(--mx, 0), var(--my, 0));
+  transition: transform .25s var(--ease), border-radius .35s var(--ease), box-shadow .25s var(--ease),
+    background .25s var(--ease), border-color .25s var(--ease), color .2s;
+  position: relative; overflow: hidden;
+}
+button:hover:not(:disabled), .btn:hover {
+  border-radius: 999px; box-shadow: 0 6px 18px rgba(16, 24, 40, .12); border-color: var(--accent); color: var(--accent);
+  transform: translate(var(--mx, 0), calc(var(--my, 0) - 2px));
+}
+button:active:not(:disabled), .btn:active { transform: translate(var(--mx, 0), var(--my, 0)) scale(.96); }
+button.primary, .btn.primary { background: var(--grad); background-size: 160% 160%; border-color: transparent; color: #fff; }
+button.primary:hover:not(:disabled), .btn.primary:hover { color: #fff; background-position: 100% 0; box-shadow: var(--glow); border-color: transparent; }
+button.primary::after, .btn.primary::after {
+  content: ""; position: absolute; inset: 0; transform: translateX(-120%);
+  background: linear-gradient(100deg, transparent 20%, rgba(255,255,255,.35) 50%, transparent 80%);
+  transition: transform .6s var(--ease);
+}
+button.primary:hover::after, .btn.primary:hover::after { transform: translateX(120%); }
+button.danger:hover:not(:disabled) { color: #fff; background: var(--err); border-color: var(--err); }
+button.ghost:hover:not(:disabled) { box-shadow: none; background: var(--accent-soft); }
+button.icon:hover:not(:disabled) { transform: rotate(-8deg) scale(1.12); }
+.tabs button, .mode-toggle button { overflow: visible; }
+.tabs button:hover:not(:disabled) { box-shadow: none; border-radius: 0; color: var(--text); transform: none; }
+.mode-toggle button:hover:not(:disabled) { border-radius: 0; box-shadow: none; transform: none; }
+
+/* champs : légère couleur au survol, coins qui s'arrondissent, halo dégradé au focus */
+input, select, textarea {
+  transition: border-radius .35s var(--ease), border-color .2s, box-shadow .25s var(--ease), background .2s;
+  background: rgba(255,255,255,.92);
+}
+input:hover, select:hover, textarea:hover { border-color: #9aa8ff; background: #fbfbff; border-radius: 10px; }
+input:focus, select:focus, textarea:focus { outline: none; border-color: transparent; border-radius: 10px;
+  box-shadow: 0 0 0 2px #fff, 0 0 0 4px rgba(91, 75, 255, .55), 0 6px 20px rgba(91, 75, 255, .15); }
+input[type="checkbox"] { accent-color: #5b4bff; transition: transform .2s var(--ease); }
+input[type="checkbox"]:hover { transform: scale(1.18); }
+
+/* cartes : s'inclinent vers le curseur, avec un halo de lumière */
+.flow-card, .start-card, .summary {
+  transform: perspective(900px) rotateX(var(--rx, 0)) rotateY(var(--ry, 0));
+  transition: transform .3s var(--ease), border-radius .4s var(--ease), box-shadow .3s var(--ease), border-color .3s;
+  position: relative; overflow: hidden;
+}
+.flow-card::after, .start-card::after {
+  content: ""; position: absolute; inset: 0; pointer-events: none; opacity: 0; transition: opacity .3s;
+  background: radial-gradient(260px circle at var(--lx, 50%) var(--ly, 50%), rgba(91, 75, 255, .14), transparent 65%);
+}
+.flow-card:hover, .start-card:hover { border-radius: 18px; box-shadow: 0 18px 40px rgba(16, 24, 40, .12); border-color: #b4bfff; }
+.flow-card:hover::after, .start-card:hover::after { opacity: 1; }
+.start-card.primary { background: linear-gradient(135deg, rgba(36,87,214,.10), rgba(139,92,246,.12)); }
+
+/* steps : la carte s'écarte et s'arrondit, une barre de couleur apparaît */
+.step { transition: transform .25s var(--ease), border-radius .35s var(--ease), box-shadow .25s var(--ease), border-color .25s; position: relative; }
+.step:hover { transform: translateX(4px); border-radius: 12px; box-shadow: -4px 0 0 0 #5b4bff, 0 6px 16px rgba(16,24,40,.08); }
+.step-dot { transition: transform .3s var(--ease); }
+.step:hover .step-dot { transform: scale(1.7); }
+.run-step-row { transition: background .2s, transform .25s var(--ease), border-radius .35s var(--ease); }
+.run-step-row:hover { background: var(--accent-soft); transform: translateX(3px); border-radius: 999px; }
+.chip { transition: transform .2s var(--ease), background .2s, border-color .2s; }
+.chip:hover { transform: translateY(-1px) scale(1.06); border-color: #5b4bff; }
+.badge { transition: transform .2s var(--ease); }
+.badge:hover { transform: scale(1.08); }
+table.data tr { transition: background .15s; }
+.log { transition: background .15s; }
+.log:hover { background: var(--accent-soft); }
+
+/* panneau du run en arrière-plan */
+.dock { position: fixed; right: 20px; bottom: 20px; width: 380px; z-index: 30; border-radius: 16px; overflow: hidden;
+  background: rgba(255,255,255,.95); backdrop-filter: blur(10px); border: 1px solid var(--border);
+  box-shadow: 0 20px 50px rgba(16, 24, 40, .25); animation: dock-in .4s var(--ease); }
+@keyframes dock-in { from { transform: translateY(24px) scale(.97); opacity: 0; } }
+.dock-head { display: flex; align-items: center; gap: 8px; padding: 8px 10px; border-bottom: 1px solid var(--border); min-width: 0; }
+.dock-screen { background: #0f141c; aspect-ratio: 1366 / 768; }
+.dock-screen img { display: block; width: 100%; height: 100%; object-fit: contain; }
+.dock-empty { height: 100%; display: flex; align-items: center; justify-content: center; color: #c6cedb; font-size: 13px; padding: 16px; text-align: center; }
+.dock-body { padding: 10px 12px 12px; display: flex; flex-direction: column; gap: 2px; }
+.dock-dot { width: 8px; height: 8px; border-radius: 50%; background: var(--accent); flex: none; }
+.dock.RUNNING .dock-dot, .dock-pill.RUNNING .dock-dot, .dock.QUEUED .dock-dot { animation: blink 1s infinite; }
+.dock.SUCCEEDED .dock-dot, .dock-pill.SUCCEEDED .dock-dot { background: var(--ok); }
+.dock.FAILED .dock-dot, .dock-pill.FAILED .dock-dot { background: var(--err); }
+.dock-pill { position: fixed; right: 20px; bottom: 20px; z-index: 30; border-radius: 999px; padding: 8px 14px;
+  background: rgba(17,22,34,.92); color: #fff; border: 0; box-shadow: 0 10px 30px rgba(16,24,40,.3); }
+.dock-pill:hover:not(:disabled) { color: #fff; border-radius: 999px; }
+
+@media (prefers-reduced-motion: reduce) {
+  *, *::before, *::after { transition: none !important; animation: none !important; }
+  button, .btn, .flow-card, .start-card, .summary, .step { transform: none !important; }
+}
+.bell button, .add-menu > button { overflow: visible; }
+.bell button:hover:not(:disabled) { color: #fff; border-color: transparent; background: rgba(255,255,255,.12); }

@@ -4,6 +4,7 @@ import Link from "next/link";
 import { useRouter } from "next/navigation";
 import { useEffect, useMemo, useState } from "react";
 
+import { announceRun } from "@/components/RunDock";
 import { useToast } from "@/components/useToast";
 import { api } from "@/lib/api";
 import { RUN_STATUS_LABEL, timeAgo } from "@/lib/labels";
@@ -51,8 +52,9 @@ export default function FlowsPage() {
 
   const run = async (flow: Flow) => {
     try {
-      const r = await api.startRun(flow.id);
-      router.push(`/runs/${r.id}`);
+      // Le run tourne en arrière-plan : le panneau en bas à droite montre le navigateur et le step en cours.
+      announceRun(await api.startRun(flow.id));
+      load();
     } catch (e) {
       toast.show((e as Error).message, true);
     }

@@ -1,10 +1,11 @@
 "use client";
 
 import Link from "next/link";
-import { useParams, useRouter } from "next/navigation";
+import { useParams } from "next/navigation";
 import { useCallback, useEffect, useMemo, useState } from "react";
 
 import { EditorContext } from "@/components/EditorContext";
+import { announceRun } from "@/components/RunDock";
 import KeyValueEditor from "@/components/KeyValueEditor";
 import RulesEditor from "@/components/RulesEditor";
 import ScannerPanel from "@/components/ScannerPanel";
@@ -29,7 +30,6 @@ type Tab = "steps" | "rules" | "variables" | "settings" | "json" | "runs";
 export default function FlowEditorPage() {
   const { id } = useParams<{ id: string }>();
   const flowId = Number(id);
-  const router = useRouter();
   const toast = useToast();
 
   const [flow, setFlow] = useState<Flow | null>(null);
@@ -103,8 +103,9 @@ export default function FlowEditorPage() {
     if (!flow) return;
     if (dirty && !(await save())) return;
     try {
-      const r = await api.startRun(flow.id, variables);
-      router.push(`/runs/${r.id}`);
+      // Le run tourne en arrière-plan : on reste sur l'éditeur, le panneau montre le navigateur en direct.
+      announceRun(await api.startRun(flow.id, variables));
+      setRunVars(null);
     } catch (e) {
       toast.show((e as Error).message, true);
     }
