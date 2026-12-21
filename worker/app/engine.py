@@ -1,0 +1,471 @@
+"""Moteur d'exécution d'un flow.
+
+Pour chaque step "simple" (click, type, extract...) :
+  1. attente delayBeforeMs
+  2. action (avec timeout)
+  3. attente delayAfterMs (ou settings.defaultDelayMs)
+  4. surveillance : les règles "watch" regardent la page (texte d'erreur, popup...)
+
+Si une erreur arrive (ou une règle watch se déclenche), le moniteur d'erreurs choisit quoi faire :
+  step.onError  >  step.retries  >  première règle du flow qui correspond  >  arrêt du run.
+Une règle peut notifier, rafraîchir la page, attendre, puis : retry (refaire le step),
+skip (passer au step suivant) ou stop (arrêter le run).
+"""
+from __future__ import annotations
+
+import asyncio
+import base64
+import time
+from dataclasses import dataclass, field
+from typing import Any, Awaitable, Callable
+
+from .driver import Driver, StepError
+from .models import Condition, ErrorRule, FlowDef, Step
+from .template import render, unresolved
+
+EmitFn = Callable[[dict[str, Any]], Awaitable[None]]
+
+CONTAINER_TYPES = {"loop", "if"}
+
+
+class StopRequested(Exception):
+    pass
+
+
+class RunFailed(Exception):
+    pass
+
+
+class BreakLoop(Exception):
+    pass
+
+
+@dataclass
+class Decision:
+    action: str  # retry | skip | stop
+    reason: str
+
+
+@dataclass
+class RunContext:
+    run_id: int
+    flow: FlowDef
+    driver: Driver
+    emit: EmitFn
+    stop_event: asyncio.Event = field(default_factory=asyncio.Event)
+    variables: dict[str, Any] = field(default_factory=dict)
+    datasets: dict[str, list[dict]] = field(default_factory=dict)
+    loop: dict[str, Any] | None = None
+    item: Any = None
+    steps_done: int = 0
+    watch_hits: dict[str, int] = field(default_factory=dict)
+
+    def scope(self) -> dict[str, Any]:
+        scope = dict(self.variables)
+        scope["datasets"] = self.datasets
+        scope["run"] = {"id": self.run_id}
+        if self.loop is not None:
+            scope["loop"] = self.loop
+        if self.item is not None:
+            scope["item"] = self.item
+        return scope
+
+    def r(self, text: str | None) -> str | None:
+        return render(text, self.scope())
+
+
+class Engine:
+    def __init__(self, ctx: RunContext):
+        self.ctx = ctx
+        self.flow = ctx.flow
+        self.settings = ctx.flow.settings
+
+    # ------------------------------------------------------------------ helpers
+
+    async def log(self, level: str, message: str, step: Step | None = None, screenshot: bytes | None = None):
+        event: dict[str, Any] = {
+            "type": "log",
+            "level": level,
+            "message": message,
+            "stepsDone": self.ctx.steps_done,
+        }
+        if step is not None:
+            event["stepId"] = step.id
+            event["stepType"] = step.type
+        if screenshot:
+            event["screenshot"] = base64.b64encode(screenshot).decode("ascii")
+        await self.ctx.emit(event)
+
+    async def notify(self, level: str, title: str, message: str):
+        await self.ctx.emit({"type": "notify", "level": level, "title": title, "message": message})
+
+    async def send_data(self):
+        await self.ctx.emit({"type": "data", "datasets": self.ctx.datasets, "variables": self.ctx.variables})
+
+    async def sleep(self, ms: int | None):
+        if not ms or ms <= 0:
+            self.check_stop()
+            return
+        try:
+            await asyncio.wait_for(self.ctx.stop_event.wait(), timeout=ms / 1000)
+        except asyncio.TimeoutError:
+            return
+        raise StopRequested()
+
+    def check_stop(self):
+        if self.ctx.stop_event.is_set():
+            raise StopRequested()
+
+    def timeout_of(self, step: Step) -> int:
+        return step.timeoutMs or self.settings.stepTimeoutMs
+
+    def describe(self, step: Step) -> str:
+        label = f"« {step.label} » " if step.label else ""
+        target = step.selector or step.url or step.key or ""
+        return f"{label}{step.type} {target}".strip()
+
+    # ------------------------------------------------------------------ run
+
+    async def run(self) -> str:
+        """Exécute le flow. Renvoie le statut final: succeeded | failed | stopped."""
+        ctx = self.ctx
+        ctx.variables = dict(self.flow.variables)
+        await ctx.emit({"type": "status", "status": "running", "stepsDone": 0})
+        status, error = "succeeded", None
+        try:
+            if self.flow.startUrl:
+                url = ctx.r(self.flow.startUrl)
+                start = Step(id="start", type="navigate", url=url, label="Page de départ")
+                await self.exec_step(start)
+            await self.exec_steps(self.flow.steps)
+            await self.log("info", f"Flow terminé ({ctx.steps_done} steps)")
+        except StopRequested:
+            status, error = "stopped", "Arrêté par l'utilisateur"
+            await self.log("warn", error)
+        except RunFailed as exc:
+            status, error = "failed", str(exc)
+            await self.log("error", f"Run en échec : {error}")
+        except Exception as exc:  # noqa: BLE001 - toute erreur inattendue termine le run proprement
+            status, error = "failed", f"Erreur interne : {exc}"
+            await self.log("error", error)
+        await self.send_data()
+        await ctx.emit({"type": "status", "status": status, "error": error, "stepsDone": ctx.steps_done})
+        return status
+
+    async def exec_steps(self, steps: list[Step]):
+        for step in steps:
+            if not step.enabled:
+                continue
+            self.check_stop()
+            if step.type in CONTAINER_TYPES:
+                await self.exec_container(step)
+            else:
+                await self.exec_step(step)
+
+    # ------------------------------------------------------------------ containers
+
+    async def exec_container(self, step: Step):
+        await self.sleep(step.delayBeforeMs)
+        if step.type == "if":
+            ok = await self.check_condition(step.condition)
+            await self.log("info", f"Condition {'vraie' if ok else 'fausse'} : {self.describe_condition(step.condition)}", step)
+            await self.exec_steps(step.then if ok else step.else_)
+            return
+        await self.exec_loop(step)
+
+    async def exec_loop(self, step: Step):
+        ctx = self.ctx
+        parent_loop, parent_item = ctx.loop, ctx.item
+        mode = step.mode or ("count" if step.times else "while")
+        limit = max(step.maxIterations, 0)
+        iterations: list[tuple[dict[str, Any], Any]] = []
+
+        if mode == "count":
+            iterations = [({}, None) for _ in range(min(step.times or 0, limit))]
+        elif mode == "elements":
+            if not step.selector:
+                raise RunFailed(f"Boucle {step.id}: selector manquant")
+            n = await ctx.driver.count(ctx.r(step.selector))
+            sel = ctx.r(step.selector)
+            iterations = [({"selector": f"{sel} >> nth={i}", "total": n}, None) for i in range(min(n, limit))]
+        elif mode == "data":
+            source = step.source or ""
+            data = ctx.datasets.get(source)
+            if data is None:
+                data = ctx.variables.get(source)
+            if not isinstance(data, list):
+                raise RunFailed(f"Boucle {step.id}: '{source}' n'est pas une liste ou un dataset")
+            iterations = [({"total": len(data)}, row) for row in data[:limit]]
+
+        await self.log("info", f"Boucle ({mode}) démarrée", step)
+        index = 0
+        try:
+            if mode == "while":
+                while index < limit and await self.check_condition(step.condition):
+                    await self._iteration(step, index, {}, None, parent_loop)
+                    index += 1
+                if index >= limit:
+                    await self.log("warn", f"Boucle arrêtée à maxIterations={limit}", step)
+            else:
+                for extra, item in iterations:
+                    await self._iteration(step, index, extra, item, parent_loop)
+                    index += 1
+        except BreakLoop:
+            await self.log("info", f"Sortie de boucle (break) après {index + 1} tour(s)", step)
+        finally:
+            ctx.loop, ctx.item = parent_loop, parent_item
+        await self.log("info", f"Boucle terminée : {index} tour(s)", step)
+
+    async def _iteration(self, step: Step, index: int, extra: dict, item: Any, parent_loop):
+        self.check_stop()
+        self.ctx.loop = {"index": index, "number": index + 1, "parent": parent_loop, **extra}
+        if item is not None:
+            self.ctx.item = item
+        await self.exec_steps(step.steps)
+
+    # ------------------------------------------------------------------ conditions
+
+    def describe_condition(self, cond: Condition | None) -> str:
+        if cond is None:
+            return "aucune"
+        target = cond.selector or cond.text or cond.variable or ""
+        return f"{'NON ' if cond.negate else ''}{cond.kind} {target}".strip()
+
+    async def check_condition(self, cond: Condition | None) -> bool:
+        if cond is None:
+            return False
+        ctx, d = self.ctx, self.ctx.driver
+        kind = cond.kind
+        if kind == "always":
+            result = True
+        elif kind == "selectorExists":
+            result = await d.count(ctx.r(cond.selector or "")) > 0
+        elif kind == "selectorVisible":
+            result = await d.is_visible(ctx.r(cond.selector or ""))
+        elif kind == "textOnPage":
+            result = (ctx.r(cond.text or "") or "").lower() in (await d.page_text()).lower()
+        elif kind == "urlContains":
+            result = (ctx.r(cond.text or cond.value or "") or "") in (await d.current_url())
+        else:
+            current = ctx.variables.get(cond.variable or "")
+            if current is None and cond.variable:
+                current = render("{{" + cond.variable + "}}", ctx.scope())
+                current = None if current and current.startswith("{{") else current
+            expected = ctx.r(cond.value) or ""
+            if kind == "variableEquals":
+                result = str(current if current is not None else "") == expected
+            elif kind == "variableContains":
+                result = expected in str(current if current is not None else "")
+            else:  # variableNotEmpty
+                result = current not in (None, "", [], {})
+        return not result if cond.negate else bool(result)
+
+    # ------------------------------------------------------------------ leaf steps
+
+    async def exec_step(self, step: Step):
+        attempts = 0
+        while True:
+            self.check_stop()
+            started = time.monotonic()
+            try:
+                await self.sleep(step.delayBeforeMs)
+                detail = await self.perform(step)
+                self.ctx.steps_done += 1
+                ms = int((time.monotonic() - started) * 1000)
+                await self.log("info", f"✓ {self.describe(step)}{(' → ' + detail) if detail else ''} ({ms} ms)", step)
+                delay = step.delayAfterMs if step.delayAfterMs is not None else self.settings.defaultDelayMs
+                await self.sleep(delay)
+                rule = await self.check_watchers()
+                if rule is not None:
+                    raise StepError("watch", f"Surveillance « {rule.name} » déclenchée")
+                self.ctx.watch_hits.clear()
+                return
+            except (StopRequested, BreakLoop, RunFailed):
+                raise
+            except StepError as err:
+                err_kind = err.kind
+                decision = await self.handle_error(step, err, attempts)
+            except Exception as exc:  # noqa: BLE001
+                err_kind = "script"
+                decision = await self.handle_error(step, StepError("script", str(exc)), attempts)
+            if decision.action == "retry":
+                attempts += 1
+                continue
+            if decision.action == "skip":
+                if err_kind == "watch":
+                    await self.log("info", f"Suite du flow ({decision.reason})", step)
+                else:
+                    await self.log("warn", f"Step ignoré : {decision.reason}", step)
+                return
+            raise RunFailed(decision.reason)
+
+    async def check_watchers(self) -> ErrorRule | None:
+        for rule in self.flow.errorRules:
+            if rule.watch and (rule.textOnPage or rule.selectorVisible or rule.urlContains):
+                if await self.page_matches(rule):
+                    return rule
+        return None
+
+    async def page_matches(self, rule: ErrorRule) -> bool:
+        d = self.ctx.driver
+        if rule.textOnPage and rule.textOnPage.lower() not in (await d.page_text()).lower():
+            return False
+        if rule.selectorVisible and not await d.is_visible(rule.selectorVisible):
+            return False
+        if rule.urlContains and rule.urlContains not in await d.current_url():
+            return False
+        return True
+
+    async def find_rule(self, err: StepError) -> ErrorRule | None:
+        for rule in self.flow.errorRules:
+            if err.kind == "watch":
+                if not rule.watch:
+                    continue
+            elif "any" not in rule.kinds and err.kind not in rule.kinds:
+                continue
+            if await self.page_matches(rule):
+                return rule
+        return None
+
+    async def handle_error(self, step: Step, err: StepError, attempts: int) -> Decision:
+        """Moniteur d'erreurs : décide retry / skip / stop et applique la réaction (notif, refresh...)."""
+        shot = await self.ctx.driver.screenshot() if self.settings.screenshotOnError else None
+        await self.log("error", f"✗ {self.describe(step)} : [{err.kind}] {err.message}", step, shot)
+        timeout = self.timeout_of(step)
+
+        # 1. Réaction définie sur le step lui-même
+        if step.onError != "inherit":
+            limit = max(step.retries, 1)
+            if step.onError in ("retry", "refresh") and attempts < limit:
+                if step.onError == "refresh":
+                    await self.safe_reload(timeout)
+                return Decision("retry", "onError du step")
+            if step.onError == "skip":
+                return Decision("skip", f"onError=skip ({err.message})")
+            if step.onError == "stop":
+                return Decision("stop", f"{self.describe(step)} : {err.message}")
+            return Decision("stop", f"{self.describe(step)} : {err.message} (après {attempts} nouvel(s) essai(s))")
+
+        # 2. Simples nouveaux essais du step
+        if err.kind != "watch" and attempts < step.retries:
+            await self.log("warn", f"Nouvel essai {attempts + 1}/{step.retries}", step)
+            return Decision("retry", "retries du step")
+
+        # 3. Règles du flow
+        rule = await self.find_rule(err)
+        if rule is None:
+            return Decision("stop", f"{self.describe(step)} : {err.message}")
+
+        if rule.watch or err.kind == "watch":
+            # Règle de surveillance : on compte les déclenchements consécutifs (remis à zéro dès qu'un step passe).
+            hits = self.ctx.watch_hits.get(rule.name, 0) + 1
+            self.ctx.watch_hits[rule.name] = hits
+            used = hits
+        else:
+            used = attempts + 1
+        if used > rule.maxAttempts:
+            reason = f"Règle « {rule.name} » : limite de {rule.maxAttempts} tentative(s) atteinte ({err.message})"
+            if rule.notify:
+                await self.notify("error", f"Run #{self.ctx.run_id} arrêté", reason)
+            return Decision("stop", reason)
+
+        await self.log("warn", f"Règle « {rule.name} » appliquée (tentative {used}/{rule.maxAttempts}) → "
+                               f"{'notif, ' if rule.notify else ''}{'refresh, ' if rule.refresh else ''}{rule.then}", step)
+        if rule.notify:
+            message = self.ctx.r(rule.message) or f"{self.describe(step)} : {err.message}"
+            await self.notify("warn", f"Run #{self.ctx.run_id} : {rule.name}", message)
+        if rule.refresh:
+            await self.safe_reload(timeout)
+        await self.sleep(rule.waitMs)
+        if rule.then == "stop":
+            return Decision("stop", f"Règle « {rule.name} » : {err.message}")
+        return Decision(rule.then, f"règle « {rule.name} »")
+
+    async def safe_reload(self, timeout: int):
+        try:
+            await self.ctx.driver.reload(timeout)
+            await self.log("info", "Page rafraîchie")
+        except StepError as exc:
+            await self.log("warn", f"Échec du rafraîchissement : {exc.message}")
+
+    # ------------------------------------------------------------------ actions
+
+    async def perform(self, step: Step) -> str | None:
+        """Exécute l'action d'un step simple. Renvoie un petit détail pour le log."""
+        ctx, d, r = self.ctx, self.ctx.driver, self.ctx.r
+        timeout = self.timeout_of(step)
+        sel = r(step.selector) if step.selector else None
+        for text in (sel, r(step.value), r(step.url)):
+            missing = unresolved(text)
+            if missing:
+                await self.log("warn", f"Variable(s) non trouvée(s) : {', '.join(missing)}", step)
+
+        t = step.type
+        if t == "navigate":
+            await d.goto(r(step.url) or "", timeout)
+        elif t == "click":
+            await d.click(sel, timeout)
+        elif t == "type":
+            await d.fill(sel, r(step.value) or "", timeout)
+        elif t == "select":
+            await d.select(sel, r(step.value) or "", timeout)
+        elif t == "press":
+            await d.press(sel, r(step.key or step.value) or "Enter", timeout)
+        elif t == "hover":
+            await d.hover(sel, timeout)
+        elif t == "scroll":
+            await d.scroll(sel, timeout)
+        elif t == "wait":
+            await self.sleep(step.ms if step.ms is not None else int(r(step.value) or 1000))
+        elif t == "waitFor":
+            await d.wait_for(sel, step.state, timeout)
+        elif t == "refresh":
+            await d.reload(timeout)
+        elif t == "extract":
+            value = await d.read(sel, step.attribute, timeout)
+            name = step.saveAs or step.id
+            ctx.variables[name] = value
+            if step.dataset:
+                ctx.datasets.setdefault(step.dataset, []).append({name: value})
+                await self.send_data()
+            return f"{name} = {value[:80]!r}"
+        elif t == "extractTable":
+            rows = await d.extract_table(sel, step.columns, timeout)
+            return await self.store_rows(step, rows)
+        elif t == "extractList":
+            rows = await d.extract_list(sel, step.fields, timeout)
+            return await self.store_rows(step, rows)
+        elif t == "setVariable":
+            if not step.saveAs:
+                raise RunFailed(f"setVariable {step.id}: saveAs manquant")
+            ctx.variables[step.saveAs] = r(step.value) or ""
+            return f"{step.saveAs} = {ctx.variables[step.saveAs]!r}"
+        elif t == "script":
+            result = await d.evaluate(step.script or "() => null", ctx.variables)
+            if step.saveAs:
+                ctx.variables[step.saveAs] = result
+            return f"résultat: {str(result)[:80]}"
+        elif t == "screenshot":
+            shot = await d.screenshot()
+            await self.log("info", "Capture d'écran", step, shot)
+        elif t == "notify":
+            message = r(step.message or step.value) or ""
+            await self.notify(step.level, r(step.label) or f"Run #{ctx.run_id}", message)
+            return message
+        elif t == "assert":
+            if not await self.check_condition(step.condition):
+                raise StepError("assertion", f"Condition non respectée : {self.describe_condition(step.condition)}")
+        elif t == "break":
+            raise BreakLoop()
+        else:
+            raise RunFailed(f"Type de step non géré : {t}")
+        return None
+
+    async def store_rows(self, step: Step, rows: list[dict]) -> str:
+        name = step.dataset or step.saveAs or step.id
+        if step.append:
+            self.ctx.datasets.setdefault(name, []).extend(rows)
+        else:
+            self.ctx.datasets[name] = list(rows)
+        await self.send_data()
+        return f"{len(rows)} ligne(s) → {name} (total {len(self.ctx.datasets[name])})"

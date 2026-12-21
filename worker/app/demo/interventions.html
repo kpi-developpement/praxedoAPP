@@ -1,0 +1,79 @@
+<!doctype html>
+<html lang="fr">
+<head><meta charset="utf-8"><title>Interventions - Démo</title><link rel="stylesheet" href="style.css"></head>
+<body>
+<header><strong>Démo Interventions</strong><span id="who"></span></header>
+<main>
+  <h1>Interventions</h1>
+  <div id="error-banner" class="error" hidden>Erreur serveur, veuillez réessayer.</div>
+  <div id="content" hidden>
+    <label for="search">Filtrer par client</label>
+    <input id="search" placeholder="Client...">
+    <table id="interventions">
+      <thead><tr><th>N°</th><th>Client</th><th>Ville</th><th>Technicien</th><th>Statut</th><th>Date</th></tr></thead>
+      <tbody></tbody>
+    </table>
+    <div class="pager">
+      <button id="prev">Précédent</button>
+      <span id="page-info"></span>
+      <button id="next">Suivant</button>
+    </div>
+  </div>
+</main>
+<script>
+  if (!localStorage.getItem("demo_user")) location.href = "login.html" + location.search;
+  document.getElementById("who").textContent = localStorage.getItem("demo_user") || "";
+
+  // Données fixes : 23 interventions, 10 par page.
+  const clients = ["Lydec", "Redal", "Amendis", "ONEE", "Marjane", "BMCE", "Inwi", "Orange"];
+  const villes = ["Casablanca", "Rabat", "Tanger", "Fès", "Marrakech", "Agadir"];
+  const techs = ["Youssef", "Imane", "Karim", "Salma", "Omar"];
+  const statuts = ["Planifiée", "En cours", "Terminée", "Annulée"];
+  const rows = Array.from({ length: 23 }, (_, i) => ({
+    n: "INT-" + String(1001 + i),
+    client: clients[i % clients.length],
+    ville: villes[i % villes.length],
+    tech: techs[i % techs.length],
+    statut: statuts[i % statuts.length],
+    date: `2026-12-${String((i % 28) + 1).padStart(2, "0")}`,
+  }));
+  const perPage = 10;
+  let page = 0;
+  let filter = "";
+
+  function render() {
+    const list = rows.filter((r) => r.client.toLowerCase().includes(filter.toLowerCase()));
+    const pages = Math.max(1, Math.ceil(list.length / perPage));
+    page = Math.min(page, pages - 1);
+    const tbody = document.querySelector("#interventions tbody");
+    tbody.innerHTML = "";
+    for (const r of list.slice(page * perPage, page * perPage + perPage)) {
+      const tr = document.createElement("tr");
+      for (const v of [r.n, r.client, r.ville, r.tech, r.statut, r.date]) {
+        const td = document.createElement("td");
+        td.textContent = v;
+        tr.appendChild(td);
+      }
+      tbody.appendChild(tr);
+    }
+    document.getElementById("page-info").textContent = `Page ${page + 1} / ${pages}`;
+    document.getElementById("prev").disabled = page === 0;
+    document.getElementById("next").disabled = page >= pages - 1;
+  }
+
+  document.getElementById("next").onclick = () => { page++; setTimeout(render, 150); };
+  document.getElementById("prev").onclick = () => { page--; setTimeout(render, 150); };
+  document.getElementById("search").oninput = (e) => { filter = e.target.value; page = 0; render(); };
+
+  // ?flaky=1 : au premier chargement de l'onglet, la page affiche une erreur serveur.
+  const flaky = new URLSearchParams(location.search).get("flaky") === "1";
+  if (flaky && !sessionStorage.getItem("flaky_done")) {
+    sessionStorage.setItem("flaky_done", "1");
+    document.getElementById("error-banner").hidden = false;
+  } else {
+    document.getElementById("content").hidden = false;
+    render();
+  }
+</script>
+</body>
+</html>
