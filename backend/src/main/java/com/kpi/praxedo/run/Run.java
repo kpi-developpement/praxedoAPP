@@ -53,7 +53,11 @@ public class Run {
     /** Step en cours d'exécution (vue en direct). */
     private String currentStepId;
 
-    private boolean paused;
+    /**
+     * Boolean (et pas boolean) : la colonne doit pouvoir être ajoutée à une table qui contient déjà des runs.
+     * Un "boolean not null" sans valeur par défaut fait échouer la mise à jour du schéma sur PostgreSQL.
+     */
+    private Boolean paused;
 
     private Instant createdAt;
     private Instant startedAt;
@@ -85,7 +89,7 @@ public class Run {
     public void setLiveKey(String liveKey) { this.liveKey = liveKey; }
     public String getCurrentStepId() { return currentStepId; }
     public void setCurrentStepId(String currentStepId) { this.currentStepId = currentStepId; }
-    public boolean isPaused() { return paused; }
+    public boolean isPaused() { return Boolean.TRUE.equals(paused); }
     public void setPaused(boolean paused) { this.paused = paused; }
     public Instant getCreatedAt() { return createdAt; }
     public Instant getStartedAt() { return startedAt; }
