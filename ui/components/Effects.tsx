@@ -1,16 +1,27 @@
 "use client";
 
+import { usePathname } from "next/navigation";
 import { useEffect, useRef } from "react";
 
 /**
  * Effets d'interface :
- * - fond interactif : une grille de points qui s'illumine et s'écarte autour du curseur ;
+ * - fond vivant : des points reliés qui dérivent doucement, attirés et éclairés par le curseur,
+ *   avec une onde à chaque clic ;
  * - boutons « magnétiques » qui suivent légèrement le curseur ;
  * - cartes qui s'inclinent vers le curseur avec un halo de lumière.
+ * Sur l'enregistreur et la page d'un run, le fond s'arrête : tout le processeur va au navigateur en direct.
  * Tout est coupé si l'utilisateur a demandé moins d'animations (prefers-reduced-motion).
  */
 export default function Effects() {
   const canvas = useRef<HTMLCanvasElement>(null);
+  const pathname = usePathname();
+  const calm = useRef(false);
+  calm.current = pathname.startsWith("/recorder") || /^\/runs\/\d+/.test(pathname);
+
+  useEffect(() => {
+    document.documentElement.toggleAttribute("data-calm", calm.current);
+    window.dispatchEvent(new Event("fx-calm"));
+  }, [pathname]);
 
   useEffect(() => {
     const reduce = window.matchMedia("(prefers-reduced-motion: reduce)").matches;
@@ -22,47 +33,125 @@ export default function Effects() {
     let w = 0;
     let h = 0;
     let raf = 0;
+    let last = 0;
     const mouse = { x: -9999, y: -9999, tx: -9999, ty: -9999 };
-    const GAP = 28;
+    type P = { x: number; y: number; vx: number; vy: number; r: number; hue: number };
+    let points: P[] = [];
+    const waves: { x: number; y: number; t: number }[] = [];
+    const LINK = 130;
+    const R = 190;
 
     const resize = () => {
-      const dpr = Math.min(window.devicePixelRatio || 1, 2);
       w = window.innerWidth;
       h = window.innerHeight;
-      el.width = w * dpr;
-      el.height = h * dpr;
+      el.width = w;
+      el.height = h;
       el.style.width = `${w}px`;
       el.style.height = `${h}px`;
-      ctx.setTransform(dpr, 0, 0, dpr, 0, 0);
+      const n = Math.round(Math.min(95, Math.max(35, (w * h) / 15000)));
+      points = Array.from({ length: n }, () => ({
+        x: Math.random() * w, y: Math.random() * h,
+        vx: (Math.random() - 0.5) * 0.25, vy: (Math.random() - 0.5) * 0.25,
+        r: 1 + Math.random() * 1.6, hue: Math.random(),
+      }));
     };
 
-    const draw = () => {
-      mouse.x += (mouse.tx - mouse.x) * 0.12;
-      mouse.y += (mouse.ty - mouse.y) * 0.12;
+    const frame = (now: number) => {
+      raf = 0;
+      if (document.hidden || calm.current || reduce) return;
+      raf = requestAnimationFrame(frame);
+      if (now - last < 1000 / 40) return; // 40 images/s suffisent pour un fond
+      last = now;
+      step();
+    };
+
+    const step = () => {
+      mouse.x += (mouse.tx - mouse.x) * 0.15;
+      mouse.y += (mouse.ty - mouse.y) * 0.15;
       ctx.clearRect(0, 0, w, h);
-      const R = 170;
-      for (let y = GAP / 2; y < h; y += GAP) {
-        for (let x = GAP / 2; x < w; x += GAP) {
-          const dx = x - mouse.x;
-          const dy = y - mouse.y;
-          const d = Math.sqrt(dx * dx + dy * dy);
-          const k = Math.max(0, 1 - d / R);
-          const push = k * k * 10;
-          const px = x + (d ? (dx / d) * push : 0);
-          const py = y + (d ? (dy / d) * push : 0);
+      for (let i = waves.length - 1; i >= 0; i--) {
+        waves[i].t += 1;
+        if (waves[i].t > 45) waves.splice(i, 1);
+      }
+      for (const p of points) {
+        const dx = mouse.x - p.x;
+        const dy = mouse.y - p.y;
+        const d = Math.hypot(dx, dy);
+        if (d < R && d > 1) {
+          // attirés doucement vers le curseur, sans s'y coller
+          const f = (1 - d / R) * 0.035;
+          p.vx += (dx / d) * f - (dx / d) * (d < 60 ? 0.08 : 0);
+          p.vy += (dy / d) * f - (dy / d) * (d < 60 ? 0.08 : 0);
+        }
+        for (const wv of waves) {
+          const wx = p.x - wv.x;
+          const wy = p.y - wv.y;
+          const wd = Math.hypot(wx, wy);
+          const ring = wv.t * 9;
+          if (wd > 1 && Math.abs(wd - ring) < 26) {
+            p.vx += (wx / wd) * 0.6;
+            p.vy += (wy / wd) * 0.6;
+          }
+        }
+        p.vx *= 0.96;
+        p.vy *= 0.96;
+        p.vx += (Math.random() - 0.5) * 0.02;
+        p.vy += (Math.random() - 0.5) * 0.02;
+        p.x += p.vx + 0.05;
+        p.y += p.vy;
+        if (p.x < -20) p.x = w + 20; else if (p.x > w + 20) p.x = -20;
+        if (p.y < -20) p.y = h + 20; else if (p.y > h + 20) p.y = -20;
+      }
+      // liens entre points proches, plus lumineux près du curseur
+      for (let i = 0; i < points.length; i++) {
+        const a = points[i];
+        for (let j = i + 1; j < points.length; j++) {
+          const b = points[j];
+          const dx = a.x - b.x;
+          const dy = a.y - b.y;
+          if (Math.abs(dx) > LINK || Math.abs(dy) > LINK) continue;
+          const d = Math.hypot(dx, dy);
+          if (d > LINK) continue;
+          const near = Math.max(0, 1 - Math.hypot((a.x + b.x) / 2 - mouse.x, (a.y + b.y) / 2 - mouse.y) / R);
+          ctx.strokeStyle = `rgba(${Math.round(36 + near * 70)}, ${Math.round(87 - near * 10)}, ${Math.round(214 + near * 41)}, ${(1 - d / LINK) * (0.1 + near * 0.45)})`;
+          ctx.lineWidth = 0.6 + near * 0.8;
           ctx.beginPath();
-          ctx.fillStyle = k > 0 ? `rgba(36, 87, 214, ${0.12 + k * 0.55})` : "rgba(27, 34, 48, 0.09)";
-          ctx.arc(px, py, 1.1 + k * 2.2, 0, Math.PI * 2);
-          ctx.fill();
+          ctx.moveTo(a.x, a.y);
+          ctx.lineTo(b.x, b.y);
+          ctx.stroke();
         }
       }
-      // On ne redessine que pendant que les points bougent (pas de calcul quand la souris est immobile).
-      const moving = Math.abs(mouse.tx - mouse.x) > 0.3 || Math.abs(mouse.ty - mouse.y) > 0.3;
-      raf = !reduce && moving ? requestAnimationFrame(draw) : 0;
+      for (const p of points) {
+        const k = Math.max(0, 1 - Math.hypot(p.x - mouse.x, p.y - mouse.y) / R);
+        ctx.beginPath();
+        ctx.fillStyle = p.hue > 0.5 ? `rgba(91, 75, 255, ${0.25 + k * 0.6})` : `rgba(36, 87, 214, ${0.22 + k * 0.6})`;
+        ctx.arc(p.x, p.y, p.r + k * 2.2, 0, Math.PI * 2);
+        ctx.fill();
+      }
+      for (const wv of waves) {
+        ctx.beginPath();
+        ctx.strokeStyle = `rgba(91, 75, 255, ${0.35 * (1 - wv.t / 45)})`;
+        ctx.lineWidth = 2;
+        ctx.arc(wv.x, wv.y, wv.t * 9, 0, Math.PI * 2);
+        ctx.stroke();
+      }
     };
+
     const wake = () => {
-      if (!raf && !reduce) raf = requestAnimationFrame(draw);
+      if (!raf && !reduce && !calm.current && !document.hidden) raf = requestAnimationFrame(frame);
     };
+    const draw = () => {
+      // image fixe : moins d'animations demandées, ou page « calme »
+      step();
+      wake();
+    };
+    const onDown = (e: PointerEvent) => {
+      if (reduce || calm.current) return;
+      if ((e.target as HTMLElement).closest("input, textarea, select")) return;
+      waves.push({ x: e.clientX, y: e.clientY, t: 0 });
+      if (waves.length > 4) waves.shift();
+    };
+    const onCalm = () => (calm.current ? (ctx.clearRect(0, 0, w, h), step()) : wake());
 
     const onMove = (e: PointerEvent) => {
       mouse.tx = e.clientX;
@@ -123,11 +212,17 @@ export default function Effects() {
     };
     window.addEventListener("resize", onResize);
     window.addEventListener("pointermove", onMove, { passive: true });
+    window.addEventListener("pointerdown", onDown, { passive: true });
+    window.addEventListener("fx-calm", onCalm);
+    document.addEventListener("visibilitychange", wake);
     document.addEventListener("pointerleave", onLeave);
     return () => {
       cancelAnimationFrame(raf);
       window.removeEventListener("resize", onResize);
       window.removeEventListener("pointermove", onMove);
+      window.removeEventListener("pointerdown", onDown);
+      window.removeEventListener("fx-calm", onCalm);
+      document.removeEventListener("visibilitychange", wake);
       document.removeEventListener("pointerleave", onLeave);
     };
   }, []);

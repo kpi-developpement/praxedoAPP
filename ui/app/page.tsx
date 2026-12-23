@@ -6,6 +6,7 @@ import Link from "next/link";
 import { useRouter } from "next/navigation";
 import { useEffect, useMemo, useState } from "react";
 
+import HeroDemo from "@/components/HeroDemo";
 import { announceRun } from "@/components/RunDock";
 import { useToast } from "@/components/useToast";
 import { api } from "@/lib/api";
@@ -75,36 +76,29 @@ export default function FlowsPage() {
 
   return (
     <>
-      <div className="page-head">
-        <div>
-          <h1>Vos automatisations</h1>
-          <div className="small muted">Un flow = les actions que vous faites d'habitude dans le navigateur, rejouées pour vous.</div>
+      <section className="hero">
+        <div className="hero-copy">
+          <span className={`hero-kicker ${worker}`}>
+            <span className="pulse" />Navigateur {worker === "ok" ? "prêt" : worker === "down" ? "injoignable" : "…"}
+          </span>
+          <h1>Faites-le une fois. <span className="grad">L&apos;app le refait pour vous.</span></h1>
+          <p className="hero-sub">
+            Ouvrez le site dans l&apos;app et travaillez comme d&apos;habitude : chaque clic devient un step, avec
+            l&apos;image de l&apos;endroit exact. Ensuite le flow tourne tout seul, en arrière-plan, même si le site change un peu.
+          </p>
+          <div className="row hero-cta">
+            <Link href="/recorder" className="btn primary lg"><CircleDot size={17} /> Enregistrer un flow</Link>
+            <button className="lg" onClick={create}><Plus size={17} /> Créer un flow vide</button>
+            <Link href="/tools" className="btn ghost lg"><Crosshair size={16} /> Trouver un sélecteur</Link>
+          </div>
         </div>
-        <span className="grow" />
-        <span className={`badge ${worker === "ok" ? "success" : worker === "down" ? "error" : ""}`}>
-          Navigateur {worker === "ok" ? "prêt" : worker === "down" ? "injoignable" : "…"}
-        </span>
-      </div>
+        <HeroDemo />
+      </section>
 
-      <div className="start-cards">
-        <Link href="/recorder" className="start-card primary">
-          <span className="start-icon"><CircleDot size={18} /></span>
-          <strong>Enregistrer un flow</strong>
-          <span>Ouvrez le site dans l'app et faites vos actions : les steps se créent tout seuls.</span>
-        </Link>
-        <button className="start-card" onClick={create}>
-          <span className="start-icon"><Plus size={18} /></span>
-          <strong>Créer un flow vide</strong>
-          <span>Ajoutez les steps vous-même, avec le scanner de page ou en collant un élément HTML.</span>
-        </button>
-        <Link href="/tools" className="start-card">
-          <span className="start-icon"><Crosshair size={18} /></span>
-          <strong>Trouver un sélecteur</strong>
-          <span>Le bookmarklet copie le sélecteur de n'importe quel élément, sur le vrai site.</span>
-        </Link>
+      <div className="section-head">
+        <h2>Vos automatisations</h2>
+        {flows && flows.length > 0 && <span className="small muted">{flows.length} flow(s)</span>}
       </div>
-
-      <h2 style={{ marginTop: 28 }}>Flows</h2>
       {flows === null && <div className="empty">Chargement…</div>}
       {flows?.length === 0 && (
         <div className="empty-box">Aucun flow pour l'instant. Commencez par « Enregistrer un flow ».</div>
