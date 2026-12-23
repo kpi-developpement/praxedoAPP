@@ -24,9 +24,11 @@ import com.fasterxml.jackson.databind.JsonNode;
 public class RecorderController {
 
     private final WorkerClient worker;
+    private final com.kpi.praxedo.config.AppProperties props;
 
-    public RecorderController(WorkerClient worker) {
+    public RecorderController(WorkerClient worker, com.kpi.praxedo.config.AppProperties props) {
         this.worker = worker;
+        this.props = props;
     }
 
     /** Corps : { "url": "...", "flowId": 3 } (flowId optionnel : réutilise la session/cookies du flow). */
@@ -39,6 +41,10 @@ public class RecorderController {
         Map<String, Object> request = new HashMap<>();
         request.put("url", url);
         request.put("sessionKey", body.hasNonNull("flowId") ? "flow-" + body.get("flowId").asLong() : "recorder");
+        // Pour que le worker puisse renvoyer la vidéo de l'enregistrement au flow créé ensuite.
+        String base = props.callbackBase() == null || props.callbackBase().isBlank()
+                ? "http://localhost:8080" : props.callbackBase();
+        request.put("backendUrl", base);
         try {
             return ResponseEntity.ok(worker.startRecorder(request));
         } catch (RestClientResponseException e) {

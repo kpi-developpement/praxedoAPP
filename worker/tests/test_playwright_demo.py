@@ -201,3 +201,97 @@ def test_live_view_streams_frames_and_progress(server):
     kinds, states = asyncio.run(go())
     assert "frame" in kinds
     assert {"running", "done"} <= states
+
+
+def test_record_once_then_replay_on_changed_slow_page(server, tmp_path):
+    """On enregistre le login une fois sur login.html, puis on rejoue en arrière-plan sur login-v2.html :
+    autres id/name/classes et formulaire qui n'arrive qu'après 1,5 s. Le rejeu doit passer grâce aux
+    références enregistrées, sans jamais montrer le mot de passe."""
+    from app.driver import PlaywrightDriver
+    from app.recorder import RecorderSession
+    from app.reference import PASSWORD_GUARD_JS
+
+    class FakeWs:
+        def __init__(self):
+            self.messages: list[dict] = []
+
+        async def send_json(self, m):
+            self.messages.append(m)
+
+    async def record():
+        async with playwright.async_playwright() as p:
+            browser = await p.chromium.launch()
+            rec = RecorderSession(None, video_dir=str(tmp_path / "rec"))
+            ws = FakeWs()
+            rec.ws = ws
+            await rec.start(browser, f"{server}/login.html", None)
+            page = rec.page
+
+            async def center(sel):
+                box = await page.locator(sel).bounding_box()
+                return box["x"] + box["width"] / 2, box["y"] + box["height"] / 2
+
+            await rec.recorder.handle({"type": "mode", "mode": "navigate", "record": True})
+            x, y = await center("#username")
+            await rec.recorder.handle({"type": "click", "x": x, "y": y})
+            for ch in "demo":
+                await rec.recorder.handle({"type": "key", "key": ch})
+            await rec.recorder.handle({"type": "key", "key": "Tab"})
+            for ch in "s3cret":
+                await rec.recorder.handle({"type": "key", "key": ch})
+            pwd_color = await page.eval_on_selector("#password", "el => getComputedStyle(el).color")
+            x, y = await center("#login-btn")
+            await rec.recorder.handle({"type": "click", "x": x, "y": y})
+            await page.wait_for_url("**/interventions.html*")
+            await asyncio.sleep(0.5)
+            video = await rec.close(None)
+            await browser.close()
+            return ws.messages, pwd_color, video
+
+    messages, pwd_color, video = asyncio.run(record())
+    steps = [m["step"] for m in messages if m["type"] == "step"]
+    assert [s["type"] for s in steps] == ["type", "type", "click"]
+    assert pwd_color == "rgba(0, 0, 0, 0)"          # mot de passe invisible dans l'image et la vidéo
+    assert steps[1]["value"] == "{{motDePasse}}"     # jamais la vraie valeur
+    assert "s3cret" not in str(steps)
+    for s in steps:
+        assert s["ref"]["fingerprint"], s
+        assert len(s["ref"]["candidates"]) >= 1
+    assert steps[0]["ref"]["shot"]                   # petite image de l'élément
+    assert video and video.endswith(".webm")
+
+    # Rejeu en arrière-plan sur la nouvelle version du site (comme un run du worker)
+    for s in steps:
+        s.pop("delayBeforeMs", None)
+    definition = {
+        "startUrl": f"{server}/login-v2.html",
+        "variables": {"motDePasse": "s3cret"},
+        "settings": {"defaultDelayMs": 0, "stepTimeoutMs": 2500, "retries": 0},
+        "steps": [{"id": "open", "type": "navigate", "url": f"{server}/login-v2.html"}] + steps
+        + [{"id": "check", "type": "waitFor", "selector": "#interventions"}],
+    }
+    flow = FlowDef.model_validate(definition)
+    events: list[dict] = []
+
+    async def replay():
+        async def emit(e):
+            events.append(e)
+
+        async with playwright.async_playwright() as p:
+            browser = await p.chromium.launch()
+            context = await browser.new_context(record_video_dir=str(tmp_path / "run"))
+            await context.add_init_script(PASSWORD_GUARD_JS)
+            page = await context.new_page()
+            ctx = RunContext(run_id=2, flow=flow, driver=PlaywrightDriver(page), emit=emit)
+            status = await Engine(ctx).run()
+            await context.close()
+            await browser.close()
+            return status, ctx
+
+    status, ctx = asyncio.run(replay())
+    assert status == "succeeded", [e.get("message") for e in events if e["type"] == "log"]
+    healed = {h["stepId"] for h in ctx.heals}
+    assert healed == {s["id"] for s in steps}, ctx.heals
+    assert list((tmp_path / "run").glob("*.webm"))
+    data = [e for e in events if e["type"] == "data"][-1]
+    assert len(data["heals"]) == 3

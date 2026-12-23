@@ -223,3 +223,25 @@ export function sentence(step: Step): string {
     default: return summary(step);
   }
 }
+
+/** Remplace, dans les steps (et les sous-steps), les sélecteurs que le run a dû réparer.
+ *  L'ancien sélecteur est gardé en secours dans la référence de l'élément. */
+export function applyHeals(steps: Step[], heals: { stepId: string; new: string; old: string }[]): Step[] {
+  const byId = new Map(heals.map((h) => [h.stepId, h]));
+  const walk = (list: Step[] | undefined): Step[] | undefined =>
+    list?.map((s) => {
+      const h = byId.get(s.id);
+      const next: Step = { ...s, steps: walk(s.steps), then: walk(s.then), else: walk(s.else) };
+      if (!next.steps) delete next.steps;
+      if (!next.then) delete next.then;
+      if (!next.else) delete next.else;
+      if (h) {
+        const candidates = [h.new, ...(s.ref?.candidates ?? []).filter((c) => c !== h.new)];
+        if (h.old && !candidates.includes(h.old)) candidates.push(h.old);
+        next.selector = h.new;
+        next.ref = { ...(s.ref ?? {}), candidates: candidates.slice(0, 8) };
+      }
+      return next;
+    });
+  return walk(steps) ?? [];
+}

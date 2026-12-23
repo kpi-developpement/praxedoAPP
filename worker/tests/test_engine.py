@@ -266,3 +266,87 @@ def test_progress_events_and_pause():
     assert ("u", "running") in progress and ("u", "done") in progress
     assert (None, "paused") in progress and (None, "resumed") in progress
     assert progress.index((None, "paused")) < progress.index(("p", "running"))
+
+
+class ChangedLoginDriver(FakeDemoDriver):
+    """La page de login a changé depuis l'enregistrement : les id ne sont plus les mêmes."""
+
+    NEW = {"#username": "input[name=\"login\"]", "#login-btn": "button[data-qa=\"connexion\"]"}
+
+    def __init__(self, slow_password: bool = False):
+        super().__init__()
+        self.slow_password = slow_password
+        self.settled = 0
+        self.password_tried = False
+        self.password_ready = False
+        self.fingerprints: list[dict] = []
+
+    def _exists(self, sel):
+        if self.page == "login":
+            if sel in self.NEW:  # anciens sélecteurs
+                return False
+            if sel in self.NEW.values():
+                return True
+            if sel == "#password":
+                return not self.slow_password or self.password_ready
+        return super()._exists(sel)
+
+    async def click(self, selector, timeout):
+        if selector == self.NEW["#login-btn"]:
+            selector = "#login-btn"
+            self.calls.append(("click", selector))
+            self.page = "interventions"
+            return
+        await super().click(selector, timeout)
+
+    async def fill(self, selector, text, timeout):
+        if selector == self.NEW["#username"]:
+            self.calls.append(("fill", selector, text))
+            self.values["#username"] = text
+            return
+        if selector == "#password":
+            self.password_tried = True
+        await super().fill(selector, text, timeout)
+
+    async def settle(self, timeout):
+        self.settled += 1
+        if self.password_tried:  # le champ n'apparaît qu'une fois la page chargée
+            self.password_ready = True
+
+    async def find_by_fingerprint(self, fp):
+        self.fingerprints.append(fp)
+        if fp.get("text") == "Connexion":
+            return self.NEW["#login-btn"]
+        return None
+
+
+def test_heals_changed_page_with_recorded_candidates_and_fingerprint():
+    steps = [
+        {"id": "u", "type": "type", "selector": "#username", "value": "demo",
+         "ref": {"candidates": ["#username", 'input[name="login"]'], "fingerprint": {"tag": "input"}}},
+        {"id": "p", "type": "type", "selector": "#password", "value": "x"},
+        {"id": "b", "type": "click", "selector": "#login-btn",
+         "ref": {"candidates": ["#login-btn"], "fingerprint": {"tag": "button", "text": "Connexion"}}},
+        {"id": "w", "type": "waitFor", "selector": "#interventions"},
+    ]
+    driver = ChangedLoginDriver(slow_password=True)
+    status, events, driver, ctx = run_flow(
+        {"startUrl": "http://demo/login", "steps": steps, "settings": {"retries": 0}}, driver)
+    assert status == "succeeded"
+    heals = {h["stepId"]: h for h in ctx.heals}
+    assert heals["u"]["new"] == 'input[name="login"]'
+    assert heals["b"]["new"] == ChangedLoginDriver.NEW["#login-btn"]
+    assert "p" not in heals  # page lente : même sélecteur, juste attendu
+    data = [e for e in events if e["type"] == "data"][-1]
+    assert len(data["heals"]) == 2
+    assert any("Page lente" in e.get("message", "") for e in events if e["type"] == "log")
+
+
+def test_no_heal_when_self_heal_disabled_and_no_candidates():
+    steps = [{"id": "b", "type": "click", "selector": "#login-btn",
+              "ref": {"fingerprint": {"tag": "button", "text": "Connexion"}}}]
+    status, events, driver, ctx = run_flow(
+        {"startUrl": "http://demo/login", "steps": steps,
+         "settings": {"retries": 0, "selfHeal": False}}, ChangedLoginDriver())
+    assert status == "failed"
+    assert ctx.heals == []

@@ -6,8 +6,8 @@ import { useEffect, useMemo, useRef, useState } from "react";
 
 import RunSteps, { type StepStatus } from "@/components/RunSteps";
 import { useToast } from "@/components/useToast";
-import { api, csvUrl, runLiveUrl, screenshotUrl, streamUrl } from "@/lib/api";
-import { sentence } from "@/lib/steps";
+import { api, csvUrl, runLiveUrl, runVideoUrl, screenshotUrl, streamUrl } from "@/lib/api";
+import { applyHeals, sentence } from "@/lib/steps";
 import type { Flow, Run, RunLog, Step } from "@/lib/types";
 
 const STATUS_LABEL: Record<Run["status"], string> = {
@@ -71,6 +71,9 @@ export default function RunPage() {
   const [tab, setTab] = useState<"log" | "data">("log");
   const [onlyProblems, setOnlyProblems] = useState(false);
   const [dataset, setDataset] = useState("");
+  const [videoTry, setVideoTry] = useState(0);
+  const [videoOk, setVideoOk] = useState<boolean | null>(null);
+  const [healsApplied, setHealsApplied] = useState(false);
   const frameRef = useRef<HTMLImageElement>(null);
   const logBox = useRef<HTMLDivElement>(null);
 
@@ -155,6 +158,7 @@ export default function RunPage() {
   }, [status, steps]);
   const currentStep = findStep(steps, current);
   const lastShot = [...logs].reverse().find((l) => l.screenshot);
+  const heals = output?.heals ?? [];
   const datasets = output?.datasets ?? {};
   const names = Object.keys(datasets);
   const activeDataset = dataset || names[0];
@@ -203,6 +207,30 @@ export default function RunPage() {
               {names.map((n) => <a key={n} className="btn sm" href={csvUrl(runId, n)}>CSV {n} ({datasets[n].length})</a>)}
               {run.status === "FAILED" && <Link className="btn sm" href={`/flows/${run.flowId}`}>Corriger le flow</Link>}
             </div>
+            {heals.length > 0 && (
+              <div className="heals">
+                <div className="small"><strong>{heals.length} élément(s) avaient changé sur le site</strong> :
+                  le run les a retrouvés tout seul.</div>
+                <ul className="heal-list">
+                  {heals.map((h) => {
+                    const st = findStep(steps, h.stepId);
+                    return (
+                      <li key={h.stepId}>
+                        {st ? sentence(st) : h.stepId} · trouvé par {h.how} · <code>{h.new}</code>
+                      </li>
+                    );
+                  })}
+                </ul>
+                {flow && (healsApplied
+                  ? <span className="small muted">Flow mis à jour avec les nouveaux sélecteurs.</span>
+                  : <button className="sm primary" onClick={() => act(async () => {
+                      await api.saveFlow({ ...flow, definition: { ...flow.definition,
+                        steps: applyHeals(flow.definition.steps ?? [], heals) } });
+                      setHealsApplied(true);
+                      toast.show("Flow mis à jour : les prochains runs iront directement au bon élément.");
+                    })}>Mettre à jour le flow</button>)}
+              </div>
+            )}
           </div>
           {lastShot?.screenshot && (
             <a href={screenshotUrl(runId, lastShot.screenshot)} target="_blank" rel="noreferrer">
@@ -217,7 +245,7 @@ export default function RunPage() {
         <div className="stack">
           <div className="card flush">
             <div className="panel-head">
-              <h2 style={{ margin: 0 }}>{finished ? "Dernière image" : "En direct"}</h2>
+              <h2 style={{ margin: 0 }}>{finished ? (videoOk ? "Vidéo du run" : "Dernière image") : "En direct"}</h2>
               {!finished && currentStep && <span className="small muted ellipsis">Step en cours : {sentence(currentStep)}</span>}
             </div>
             <div className="live-screen">
@@ -230,7 +258,17 @@ export default function RunPage() {
                   {run?.status === "QUEUED" ? "Le run attend son tour…" : "Connexion à la vue en direct…"}
                 </div>
               )}
-              {finished && (lastShot?.screenshot
+              {finished && videoOk !== false && (
+                <video key={videoTry} controls preload="metadata" src={`${runVideoUrl(runId)}?t=${videoTry}`}
+                       style={{ display: videoOk ? "block" : "none", width: "100%" }}
+                       onLoadedMetadata={() => setVideoOk(true)}
+                       onError={() => {
+                         // la vidéo arrive quelques secondes après la fin du run
+                         if (videoTry < 6) setTimeout(() => setVideoTry((t) => t + 1), 3000);
+                         else setVideoOk(false);
+                       }} />
+              )}
+              {finished && !videoOk && (lastShot?.screenshot
                 // eslint-disable-next-line @next/next/no-img-element
                 ? <img src={screenshotUrl(runId, lastShot.screenshot)} alt="Dernière capture" />
                 : <div className="rec-empty">Pas de capture pour ce run.</div>)}

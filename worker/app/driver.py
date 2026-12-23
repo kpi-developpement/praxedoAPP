@@ -180,6 +180,23 @@ class PlaywrightDriver:
         except Exception:  # noqa: BLE001
             return None
 
+    async def settle(self, timeout: int):
+        """Attend que la page ait fini de charger (réseau calme), sans échouer si ça n'arrive pas."""
+        try:
+            await self.page.wait_for_load_state("load", timeout=timeout)
+            await self.page.wait_for_load_state("networkidle", timeout=min(timeout, 5000))
+        except Exception:  # noqa: BLE001
+            pass
+
+    async def find_by_fingerprint(self, fingerprint: dict) -> str | None:
+        from .reference import FIND_BY_FINGERPRINT_JS
+
+        try:
+            result = await self.page.evaluate(FIND_BY_FINGERPRINT_JS, fingerprint)
+        except Exception:  # noqa: BLE001
+            return None
+        return result["selector"] if result else None
+
     async def highlight(self, selector: str):
         """Encadre l'élément visé (vue en direct). Sans effet si l'élément n'est pas encore là."""
         try:

@@ -102,6 +102,8 @@ class FlowSettings(BaseModel):
     stepTimeoutMs: int = 10_000
     screenshotOnError: bool = True
     reuseSession: bool = False
+    recordVideo: bool = True      # vidéo de chaque run (mots de passe masqués)
+    selfHeal: bool = True         # retrouver un élément qui a changé, grâce à l'empreinte enregistrée
     viewportWidth: int = 1366
     viewportHeight: int = 768
 
@@ -143,6 +145,7 @@ class SelectorTestRequest(BaseModel):
 class RecorderRequest(BaseModel):
     url: str
     sessionKey: str | None = None
+    backendUrl: str | None = None   # pour envoyer la vidéo de l'enregistrement au backend
 
 
 class HtmlSelectorRequest(BaseModel):

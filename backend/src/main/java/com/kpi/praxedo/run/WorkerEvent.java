@@ -20,6 +20,7 @@ public record WorkerEvent(
         String state,
         Integer ms,
         JsonNode datasets,
-        JsonNode variables
+        JsonNode variables,
+        JsonNode heals
 ) {
 }

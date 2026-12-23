@@ -31,6 +31,9 @@ app:
   worker-token: ${WORKER_TOKEN:dev-token-change-me}
   callback-base: ${CALLBACK_BASE:http://localhost:8080}
   data-dir: ${DATA_DIR:./data}
+  # vidéos des runs : on garde les N plus récentes et au plus X Mo au total
+  video-keep: ${VIDEO_KEEP:40}
+  video-max-mb: ${VIDEO_MAX_MB:2000}
   webhook-url: ${NOTIFY_WEBHOOK_URL:}
   cors-origins: ${CORS_ORIGINS:http://localhost:3000}
   seed-demo: ${SEED_DEMO:true}

@@ -9,6 +9,7 @@ from pathlib import Path
 from typing import Any, AsyncIterator
 
 from .config import config
+from .reference import PASSWORD_GUARD_JS
 
 log = logging.getLogger("praxedo.worker.browser")
 
@@ -51,7 +52,8 @@ class BrowserManager:
 
     @asynccontextmanager
     async def page(self, session_key: str | None = None, use_session: bool = True,
-                   save_session: bool = True, width: int = 1366, height: int = 768) -> AsyncIterator[Any]:
+                   save_session: bool = True, width: int = 1366, height: int = 768,
+                   video_dir: str | None = None) -> AsyncIterator[Any]:
         """Ouvre une page dans un nouveau contexte. La session (cookies, localStorage) est
         rechargée si demandée et sauvegardée à la fin, pour pouvoir scanner une page après connexion."""
         browser = await self.browser()
@@ -59,7 +61,11 @@ class BrowserManager:
         kwargs: dict[str, Any] = {"viewport": {"width": width, "height": height}, "locale": "fr-FR"}
         if use_session and state and state.exists():
             kwargs["storage_state"] = str(state)
+        if video_dir:
+            kwargs["record_video_dir"] = video_dir
+            kwargs["record_video_size"] = {"width": min(width, 1280), "height": min(height, 800)}
         context = await browser.new_context(**kwargs)
+        await context.add_init_script(PASSWORD_GUARD_JS)
         try:
             page = await context.new_page()
             yield page

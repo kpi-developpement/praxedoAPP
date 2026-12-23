@@ -101,6 +101,8 @@ export const api = {
   workerHealth: () => request<{ status: string }>("/api/worker/health"),
 };
 
+export const runVideoUrl = (runId: number) => `${apiBase()}/api/runs/${runId}/video`;
+export const flowRecordingUrl = (flowId: number) => `${apiBase()}/api/flows/${flowId}/recording`;
 export const screenshotUrl = (runId: number, name: string) => `${apiBase()}/api/runs/${runId}/screenshots/${name}`;
 export const csvUrl = (runId: number, dataset: string) =>
   `${apiBase()}/api/runs/${runId}/datasets/${encodeURIComponent(dataset)}.csv`;

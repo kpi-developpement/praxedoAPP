@@ -17,6 +17,7 @@ class Config:
     headless: bool = field(default_factory=lambda: _bool("HEADLESS", True))
     max_concurrent_runs: int = field(default_factory=lambda: int(os.getenv("MAX_CONCURRENT_RUNS", "2")))
     sessions_dir: Path = field(default_factory=lambda: Path(os.getenv("SESSIONS_DIR", "./data/sessions")))
+    media_dir: Path = field(default_factory=lambda: Path(os.getenv("MEDIA_DIR", "./data/media")))
     browser_channel: str | None = field(default_factory=lambda: os.getenv("BROWSER_CHANNEL") or None)
 
 

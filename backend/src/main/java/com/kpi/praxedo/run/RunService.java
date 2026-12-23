@@ -154,6 +154,9 @@ public class RunService {
                 ObjectNode out = mapper.createObjectNode();
                 out.set("datasets", event.datasets() == null ? mapper.createObjectNode() : event.datasets());
                 out.set("variables", event.variables() == null ? mapper.createObjectNode() : event.variables());
+                if (event.heals() != null && event.heals().isArray() && !event.heals().isEmpty()) {
+                    out.set("heals", event.heals());
+                }
                 run.setOutput(out);
                 bus.publish(runId, "data", runs.save(run).getOutput());
             }

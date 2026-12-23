@@ -20,6 +20,7 @@ from typing import Any, Awaitable, Callable
 
 from .driver import JS_DIR, SELECTOR_JS
 from .htmlsel import convert, suggested_action
+from .reference import PASSWORD_GUARD_JS, build_ref, element_shot
 
 log = logging.getLogger("praxedo.worker.recorder")
 
@@ -59,6 +60,7 @@ class Recorder:
         self.focused: dict | None = None
         self.last_action = time.monotonic()
         self.variables: dict[str, str] = {}
+        self.linked_flow: int | None = None
 
     # ---------------------------------------------------------------- sélecteurs
 
@@ -78,6 +80,8 @@ class Recorder:
             "action": "select" if info.get("isSelect") else ("type" if info.get("isTextField") else suggested_action_of(info)),
             "description": describe_info(info),
         })
+        # Référence pour le rejeu : autres sélecteurs, empreinte et petite capture de l'élément
+        info["ref"] = build_ref(info, await element_shot(self.page, info.get("box")))
         return info
 
     async def count(self, selector: str) -> int:
@@ -125,7 +129,7 @@ class Recorder:
             name = field["variable"]
             self.variables.setdefault(name, "")
             await self.emit_step({"type": "type", "selector": field["selector"], "value": "{{" + name + "}}",
-                                  "label": field["label"] or "Mot de passe"})
+                                  "label": field["label"] or "Mot de passe", "ref": field.get("ref")})
             await self.send({"type": "variable", "name": name})
             return
         try:
@@ -134,7 +138,7 @@ class Recorder:
             return
         if value != field["initial"]:
             await self.emit_step({"type": "type", "selector": field["selector"], "value": value,
-                                  "label": field["label"] or None})
+                                  "label": field["label"] or None, "ref": field.get("ref")})
 
     async def track_focus(self):
         info = await self.inspect(active=True)
@@ -145,6 +149,7 @@ class Recorder:
                 "initial": info.get("value", ""),
                 "label": info.get("label") or "",
                 "variable": variable_name(info),
+                "ref": info.get("ref"),
             }
 
     # ---------------------------------------------------------------- messages de l'app
@@ -178,7 +183,7 @@ class Recorder:
             await page.locator(msg["selector"]).first.select_option(value=msg["value"])
             if self.record:
                 await self.emit_step({"type": "select", "selector": msg["selector"], "value": msg.get("label") or msg["value"],
-                                      "label": msg.get("fieldLabel") or None})
+                                      "label": msg.get("fieldLabel") or None, "ref": msg.get("ref")})
             return
         if kind == "key":
             await self.key(msg["key"])
@@ -216,6 +221,10 @@ class Recorder:
             elif action == "hover":
                 await loc.hover(timeout=10_000)
             return
+        if kind == "linkFlow":
+            # Le flow vient d'être enregistré : la vidéo de l'enregistrement lui sera attachée à la fermeture.
+            self.linked_flow = msg.get("flowId")
+            return
         if kind == "test":
             await self.send({"type": "tested", "selector": msg["selector"], "count": await self.count(msg["selector"])})
             return
@@ -238,16 +247,16 @@ class Recorder:
             await self.send({"type": "info", "message": "Élément dans une iframe : non géré en v1, l'action n'est pas enregistrée."})
         elif self.record and info and not info.get("isTextField"):
             await self.emit_step({"type": "click", "selector": info["selector"],
-                                  "label": (info.get("text") or info.get("label") or None)})
+                                  "label": (info.get("text") or info.get("label") or None), "ref": info.get("ref")})
         await self.page.mouse.click(x, y)
         await self.track_focus()
 
     async def key(self, key: str):
         if key in KEYS_THAT_LEAVE_FIELD and self.focused:
-            selector = self.focused["selector"]
+            selector, ref = self.focused["selector"], self.focused.get("ref")
             await self.flush_field()
             if self.record and key == "Enter":
-                await self.emit_step({"type": "press", "key": "Enter", "selector": selector})
+                await self.emit_step({"type": "press", "key": "Enter", "selector": selector, "ref": ref})
         if len(key) == 1:
             # type() gère tous les caractères (é, à, ç, € du clavier AZERTY), press() seulement les touches connues
             await self.page.keyboard.type(key)
@@ -273,7 +282,10 @@ def describe_info(info: dict) -> str:
 class RecorderSession:
     """Une session d'enregistrement : un contexte Chromium + un WebSocket vers l'app."""
 
-    def __init__(self, session_key: str | None):
+    def __init__(self, session_key: str | None, video_dir: str | None = None):
+        self.video_dir = video_dir
+        self.backend_url: str | None = None
+        self.first_page: Any = None
         self.id = secrets.token_hex(8)
         self.key = secrets.token_urlsafe(24)
         self.session_key = session_key
@@ -298,10 +310,15 @@ class RecorderSession:
         kwargs: dict[str, Any] = {"viewport": VIEWPORT, "locale": "fr-FR"}
         if state_path:
             kwargs["storage_state"] = state_path
+        if self.video_dir:
+            kwargs["record_video_dir"] = self.video_dir
+            kwargs["record_video_size"] = {"width": 1280, "height": 800}
         self.context = await browser.new_context(**kwargs)
+        await self.context.add_init_script(PASSWORD_GUARD_JS)
         await self.context.add_init_script(OVERLAY_JS)
         self.context.on("page", lambda p: asyncio.create_task(self.switch_page(p)))
         page = await self.context.new_page()
+        self.first_page = page
         self.recorder = Recorder(page, self.send)
         await self.attach_page(page)
         try:
@@ -348,13 +365,21 @@ class RecorderSession:
         except Exception:  # noqa: BLE001
             return None
 
-    async def close(self, state_path: str | None):
+    async def close(self, state_path: str | None) -> str | None:
+        """Ferme la session. Renvoie le chemin de la vidéo de l'enregistrement (premier onglet), s'il y en a une."""
         try:
             if state_path:
                 await self.context.storage_state(path=state_path)
         except Exception:  # noqa: BLE001
             pass
+        video = getattr(self.first_page, "video", None) if self.video_dir else None
         try:
             await self.context.close()
         except Exception:  # noqa: BLE001
             pass
+        if video:
+            try:
+                return await video.path()
+            except Exception:  # noqa: BLE001
+                return None
+        return None

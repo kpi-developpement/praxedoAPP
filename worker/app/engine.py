@@ -62,6 +62,8 @@ class RunContext:
     steps_done: int = 0
     watch_hits: dict[str, int] = field(default_factory=dict)
     html_selectors: dict[str, str] = field(default_factory=dict)
+    healed: dict[str, str] = field(default_factory=dict)     # step.id -> sélecteur réparé pendant ce run
+    heals: list[dict] = field(default_factory=list)          # réparations, proposées ensuite pour mettre le flow à jour
 
     def scope(self) -> dict[str, Any]:
         scope = dict(self.variables)
@@ -103,7 +105,8 @@ class Engine:
         await self.ctx.emit({"type": "notify", "level": level, "title": title, "message": message})
 
     async def send_data(self):
-        await self.ctx.emit({"type": "data", "datasets": self.ctx.datasets, "variables": self.ctx.variables})
+        await self.ctx.emit({"type": "data", "datasets": self.ctx.datasets, "variables": self.ctx.variables,
+                             "heals": self.ctx.heals})
 
     async def sleep(self, ms: int | None):
         if not ms or ms <= 0:
@@ -286,6 +289,42 @@ class Engine:
                                f"{'' if chosen else ', pas encore unique sur la page'})", step)
         return pick["selector"]
 
+    # ------------------------------------------------------------------ auto-réparation
+
+    async def heal(self, step: Step, err: StepError) -> bool:
+        """Le step n'a pas trouvé son élément. Avant d'appeler les règles d'erreur, on essaie :
+        1. d'attendre que la page finisse de charger (site lent) ;
+        2. les autres sélecteurs enregistrés pour cet élément ;
+        3. l'élément qui ressemble le plus à l'empreinte enregistrée (texte, label, name...).
+        Si ça marche, le step est refait avec le nouveau sélecteur et la réparation est proposée à la fin."""
+        if not step.selector or "{{" in step.selector:
+            return False
+        d = self.ctx.driver
+        current = self.ctx.healed.get(step.id) or await self.selector_of(step.selector, step)
+
+        if hasattr(d, "settle"):
+            await d.settle(self.timeout_of(step))
+            if await d.count(current) > 0:
+                await self.log("info", "Page lente : l'élément est apparu après le chargement complet, nouvel essai", step)
+                return True
+
+        ref = (step.model_extra or {}).get("ref") or {}
+        found, how = None, None
+        for cand in ref.get("candidates") or []:
+            if cand != current and await d.count(cand) == 1:
+                found, how = cand, "autre sélecteur enregistré"
+                break
+        if not found and self.settings.selfHeal and ref.get("fingerprint") and hasattr(d, "find_by_fingerprint"):
+            found = await d.find_by_fingerprint(ref["fingerprint"])
+            how = "ressemblance avec l'élément enregistré"
+        if not found:
+            return False
+
+        self.ctx.healed[step.id] = found
+        self.ctx.heals.append({"stepId": step.id, "old": step.selector, "new": found, "how": how})
+        await self.log("warn", f"Élément retrouvé autrement ({how}) : {found} au lieu de {current}", step)
+        return True
+
     # ------------------------------------------------------------------ conditions
 
     def describe_condition(self, cond: Condition | None) -> str:
@@ -327,6 +366,7 @@ class Engine:
 
     async def exec_step(self, step: Step):
         attempts = 0
+        heal_tried = False
         await self.progress(step, "running")
         while True:
             await self.checkpoint()
@@ -349,6 +389,10 @@ class Engine:
                 raise
             except StepError as err:
                 err_kind = err.kind
+                if err.kind in ("not_found", "timeout") and not heal_tried:
+                    heal_tried = True
+                    if await self.heal(step, err):
+                        continue
                 decision = await self.handle_error(step, err, attempts)
             except Exception as exc:  # noqa: BLE001
                 err_kind = "script"
@@ -462,6 +506,8 @@ class Engine:
         ctx, d, r = self.ctx, self.ctx.driver, self.ctx.r
         timeout = self.timeout_of(step)
         sel = await self.selector_of(step.selector, step) if step.selector else None
+        if step.id in ctx.healed:
+            sel = ctx.healed[step.id]
         if sel and hasattr(d, "highlight"):
             await d.highlight(sel)  # cadre autour de l'élément visé, visible dans la vue en direct
         for text in (sel, r(step.value), r(step.url)):

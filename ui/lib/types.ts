@@ -50,6 +50,21 @@ export interface Step {
   timeoutMs?: number;
   retries?: number;
   onError?: "inherit" | "retry" | "refresh" | "skip" | "stop";
+  /** Pris pendant l'enregistrement : autres sélecteurs, empreinte et petite image de l'élément. */
+  ref?: ElementRef;
+}
+
+export interface ElementRef {
+  candidates?: string[];
+  fingerprint?: Record<string, unknown>;
+  shot?: string | null;
+}
+
+export interface Heal {
+  stepId: string;
+  old: string;
+  new: string;
+  how: string;
 }
 
 export type ErrorKind = "any" | "timeout" | "not_found" | "navigation" | "script" | "assertion";
@@ -74,6 +89,8 @@ export interface FlowSettings {
   stepTimeoutMs?: number;
   screenshotOnError?: boolean;
   reuseSession?: boolean;
+  recordVideo?: boolean;
+  selfHeal?: boolean;
   notifyOnFinish?: boolean;
   notifyOnFailure?: boolean;
   webhookUrl?: string;
@@ -111,7 +128,7 @@ export interface Run {
   currentStepId?: string;
   paused?: boolean;
   variables?: Record<string, unknown>;
-  output?: { datasets?: Record<string, Record<string, string>[]>; variables?: Record<string, unknown> };
+  output?: { datasets?: Record<string, Record<string, string>[]>; variables?: Record<string, unknown>; heals?: Heal[] };
   createdAt?: string;
   startedAt?: string;
   finishedAt?: string;

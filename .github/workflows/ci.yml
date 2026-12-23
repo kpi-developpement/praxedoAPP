@@ -85,6 +85,14 @@ jobs:
           curl -fs http://localhost:7322/api/runs/$RUN | jq '{status, error, stepsDone, rows: (.output.datasets.interventions | length)}'
           test "$STATUS" = "SUCCEEDED"
           test "$(curl -fs http://localhost:7322/api/runs/$RUN | jq '.output.datasets.interventions | length')" = "23"
+          # la vidéo du run arrive au backend juste après la fin du run
+          for i in $(seq 1 30); do
+            CODE=$(curl -s -o /tmp/run.webm -w '%{http_code}' http://localhost:7322/api/runs/$RUN/video)
+            [ "$CODE" = "200" ] && break
+            sleep 2
+          done
+          echo "video HTTP $CODE, $(stat -c %s /tmp/run.webm) octets"
+          test "$CODE" = "200" && test "$(stat -c %s /tmp/run.webm)" -gt 1000
       - name: Enregistreur en direct (session + WebSocket + image de la page)
         run: |
           pip install websockets==13.1

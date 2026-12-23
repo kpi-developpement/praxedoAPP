@@ -3,6 +3,7 @@ from __future__ import annotations
 
 import asyncio
 import base64
+import secrets
 import hmac
 import logging
 from contextlib import asynccontextmanager
@@ -56,8 +57,24 @@ MAX_RECORDERS = 2
 run_slots = asyncio.Semaphore(config.max_concurrent_runs)
 
 
+def _clean_leftover_media():
+    """Vidéos restées sur le worker après un arrêt brutal : elles n'ont pas pu partir, on les supprime."""
+    import shutil
+    import time
+
+    if not config.media_dir.is_dir():
+        return
+    for item in config.media_dir.iterdir():
+        try:
+            if time.time() - item.stat().st_mtime > 3600:
+                shutil.rmtree(item, ignore_errors=True) if item.is_dir() else item.unlink(missing_ok=True)
+        except OSError:
+            pass
+
+
 @asynccontextmanager
 async def lifespan(_: FastAPI):
+    _clean_leftover_media()
     yield
     for handle in list(runs.values()):
         handle.stop.set()
@@ -98,6 +115,31 @@ async def validate(req: ValidateRequest):
     return {"ok": True, "errors": [], "steps": len(flow.steps), "rules": len(flow.errorRules)}
 
 
+async def _upload_media(url: str | None, path: str | None):
+    """Envoie une vidéo au backend (qui la garde dans son volume Docker) puis la supprime du worker."""
+    if not path:
+        return
+    file = Path(path)
+    try:
+        if url and file.exists() and file.stat().st_size > 0:
+            import httpx
+
+            async with httpx.AsyncClient(timeout=120) as client:
+                res = await client.post(url, content=file.read_bytes(),
+                                        headers={"X-Worker-Token": config.worker_token, "Content-Type": "video/webm"})
+                if res.status_code >= 400:
+                    log.warning("Envoi de la vidéo refusé (%s): %s", res.status_code, res.text[:200])
+    except Exception as exc:  # noqa: BLE001 - la vidéo est un bonus
+        log.warning("Envoi de la vidéo impossible: %s", exc)
+    finally:
+        try:
+            file.unlink(missing_ok=True)
+            if file.parent != config.media_dir and not any(file.parent.iterdir()):
+                file.parent.rmdir()
+        except OSError:
+            pass
+
+
 async def _start_live(page, handle: RunHandle):
     """Diffuse l'image de la page du run (screencast Chromium) aux spectateurs de la vue en direct."""
     try:
@@ -131,9 +173,13 @@ async def _execute(req: RunRequest, handle: RunHandle):
                 await emit({"type": "status", "status": "stopped", "error": "Arrêté avant le démarrage"})
                 return
             settings = req.flow.settings
+            video = None
+            video_dir = str(config.media_dir / f"run-{req.runId}") if settings.recordVideo else None
             try:
                 async with browsers.page(req.sessionKey, use_session=settings.reuseSession,
-                                         width=settings.viewportWidth, height=settings.viewportHeight) as page:
+                                         width=settings.viewportWidth, height=settings.viewportHeight,
+                                         video_dir=video_dir) as page:
+                    video = page.video
                     await _start_live(page, handle)
                     ctx = RunContext(run_id=req.runId, flow=req.flow, driver=PlaywrightDriver(page),
                                      emit=emit, stop_event=handle.stop, resume_event=handle.resume)
@@ -142,6 +188,14 @@ async def _execute(req: RunRequest, handle: RunHandle):
                 log.exception("Run %s: erreur", req.runId)
                 await emit({"type": "log", "level": "error", "message": f"Navigateur indisponible : {exc}"})
                 await emit({"type": "status", "status": "failed", "error": f"Navigateur indisponible : {exc}"})
+            if video is not None:
+                # La vidéo n'est complète qu'une fois la page fermée (fin du bloc ci-dessus).
+                try:
+                    path = await video.path()
+                except Exception:  # noqa: BLE001
+                    path = None
+                upload = req.callbackUrl.rsplit("/events", 1)[0] + "/video" if req.callbackUrl else None
+                await _upload_media(upload, path)
     finally:
         runs.pop(req.runId, None)
         await handle.broadcast({"type": "end"})
@@ -323,7 +377,11 @@ async def _close_recorder(rec_id: str):
     path = browsers.session_path(rec.session_key)
     if path:
         path.parent.mkdir(parents=True, exist_ok=True)
-    await rec.close(str(path) if path else None)
+    video = await rec.close(str(path) if path else None)
+    flow_id = rec.recorder.linked_flow if rec.recorder else None
+    upload = f"{rec.backend_url.rstrip('/')}/api/internal/flows/{int(flow_id)}/recording" \
+        if (flow_id and rec.backend_url) else None
+    await _upload_media(upload, video)
 
 
 async def _close_if_unused(rec_id: str, delay: float = 120):
@@ -339,7 +397,8 @@ async def start_recorder(req: RecorderRequest):
     if len(recorders) >= MAX_RECORDERS:
         oldest = min(recorders.values(), key=lambda r: r.created)
         await _close_recorder(oldest.id)
-    rec = RecorderSession(req.sessionKey)
+    rec = RecorderSession(req.sessionKey, video_dir=str(config.media_dir / f"rec-{secrets.token_hex(4)}"))
+    rec.backend_url = req.backendUrl
     browser = await browsers.browser()
     state = browsers.session_path(req.sessionKey)
     await rec.start(browser, req.url, str(state) if state and state.exists() else None)

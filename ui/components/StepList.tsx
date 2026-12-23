@@ -65,6 +65,11 @@ function StepCard({ step, number, onChange, onDelete, onDuplicate, onMove }: Car
     <div className={`step ${open ? "open" : ""} ${disabled ? "disabled" : ""}`}>
       <div className="step-head" onClick={() => setOpen(!open)}>
         <span className="step-num">{number}</span>
+        {step.ref?.shot && (
+          // eslint-disable-next-line @next/next/no-img-element
+          <img className="step-shot" alt="Élément enregistré" title="L'élément que vous avez utilisé pendant l'enregistrement"
+               src={`data:image/jpeg;base64,${step.ref.shot}`} />
+        )}
         <span className="step-dot" style={{ background: spec ? GROUP_COLORS[spec.group] : "#999" }} title={spec?.group} />
         <span className="step-text">
           <span className="step-title">{sentence(step)}</span>
@@ -89,6 +94,12 @@ function StepCard({ step, number, onChange, onDelete, onDuplicate, onMove }: Car
       {open && (
         <div className="step-body">
           <p className="help" style={{ marginTop: 0 }}>{spec?.help}</p>
+          {step.ref && (
+            <p className="help ref-note">
+              Enregistré avec {step.ref.candidates?.length ?? 0} sélecteur(s) de secours et l'empreinte de l'élément :
+              si le site change un peu, le run le retrouvera tout seul.
+            </p>
+          )}
           <div className="fields">
             <label className="field">
               <span>Nom du step (optionnel)</span>

@@ -1,7 +1,8 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
 
-import { cloneStep, countSteps, moveItem, newStep, previewTemplate, summary } from "./steps.ts";
+import { applyHeals, cloneStep, countSteps, moveItem, newStep, previewTemplate, summary } from "./steps.ts";
+import type { Step } from "./types.ts";
 
 test("newStep gives sensible defaults", () => {
   const loop = newStep("loop");
@@ -28,4 +29,20 @@ test("moveItem and countSteps", () => {
 test("summary and template preview", () => {
   assert.equal(summary(newStep("type", { selector: "#u", value: "{{user}}" })), "#u ← {{user}}");
   assert.equal(previewTemplate("{{baseUrl}}/login?x={{nope}}", { baseUrl: "http://a" }), "http://a/login?x={{nope}}");
+});
+
+test("applyHeals remplace le sélecteur réparé, même dans une boucle, et garde l'ancien en secours", () => {
+  const steps: Step[] = [
+    { id: "a", type: "click", selector: "#old", ref: { candidates: ["#old"], shot: "x" } },
+    { id: "l", type: "loop", mode: "count", times: 2, steps: [{ id: "b", type: "type", selector: "#f", value: "v" }] },
+  ];
+  const out = applyHeals(steps, [
+    { stepId: "a", old: "#old", new: "button:has-text(\"OK\")" },
+    { stepId: "b", old: "#f", new: "input[name=\"q\"]" },
+  ]);
+  assert.equal(out[0].selector, "button:has-text(\"OK\")");
+  assert.deepEqual(out[0].ref?.candidates, ["button:has-text(\"OK\")", "#old"]);
+  assert.equal(out[0].ref?.shot, "x");
+  assert.equal(out[1].steps?.[0].selector, "input[name=\"q\"]");
+  assert.equal(steps[0].selector, "#old"); // l'original n'est pas modifié
 });

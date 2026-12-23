@@ -8,7 +8,7 @@ import StepList from "@/components/StepList";
 import { useToast } from "@/components/useToast";
 import { api, recorderSocketUrl } from "@/lib/api";
 import { newStep } from "@/lib/steps";
-import type { Flow, Step } from "@/lib/types";
+import type { ElementRef, Flow, Step } from "@/lib/types";
 
 /** Élément décrit par le worker (sélecteur déjà choisi par le même moteur que le HTML collé). */
 interface Picked {
@@ -26,6 +26,7 @@ interface Picked {
   options: { value: string; label: string }[] | null;
   table: { selector: string; rows: number } | null;
   candidates: { selector: string; reason: string; count: number }[];
+  ref?: ElementRef;
 }
 
 type Mode = "pick" | "navigate";
@@ -221,27 +222,27 @@ export default function RecorderPage() {
     const el = menu.el;
     const label = el.text || el.label || undefined;
     if (action === "click") {
-      addStep(newStep("click", { selector: el.selector, label }));
+      addStep(newStep("click", { selector: el.selector, label, ref: el.ref }));
       send({ type: "perform", action: "click", selector: el.selector });
     } else if (action === "type") {
       if (el.isPassword) {
         const name = varName.trim() || "motDePasse";
         setVariables((v) => ({ ...v, [name]: v[name] ?? "" }));
-        addStep(newStep("type", { selector: el.selector, value: `{{${name}}}`, label: label || "Mot de passe" }));
+        addStep(newStep("type", { selector: el.selector, value: `{{${name}}}`, label: label || "Mot de passe", ref: el.ref }));
       } else {
-        addStep(newStep("type", { selector: el.selector, value: typed, label }));
+        addStep(newStep("type", { selector: el.selector, value: typed, label, ref: el.ref }));
       }
       // Le mot de passe tapé ici sert seulement à avancer dans cette session ; il n'est pas enregistré.
       send({ type: "perform", action: "type", selector: el.selector, value: typed });
     } else if (action === "hover") {
-      addStep(newStep("hover", { selector: el.selector, label }));
+      addStep(newStep("hover", { selector: el.selector, label, ref: el.ref }));
       send({ type: "perform", action: "hover", selector: el.selector });
     } else if (action === "waitFor") {
-      addStep(newStep("waitFor", { selector: el.selector, label }));
+      addStep(newStep("waitFor", { selector: el.selector, label, ref: el.ref }));
     } else if (action === "extract") {
       const name = (el.label || el.text || "valeur").replace(/[^A-Za-z0-9]+/g, " ").trim().split(" ").slice(0, 3)
         .map((w, i) => (i ? w[0]?.toUpperCase() + w.slice(1).toLowerCase() : w.toLowerCase())).join("") || "valeur";
-      addStep(newStep("extract", { selector: el.selector, saveAs: name, attribute: el.isTextField ? "value" : "text", label }));
+      addStep(newStep("extract", { selector: el.selector, saveAs: name, attribute: el.isTextField ? "value" : "text", label, ref: el.ref }));
     } else if (action === "table" && el.table) {
       addStep(newStep("extractTable", { selector: el.table.selector, dataset: "tableau", label: "Extraire le tableau" }));
     }
@@ -252,9 +253,9 @@ export default function RecorderPage() {
   const chooseOption = (opt: { value: string; label: string }) => {
     if (!menu) return;
     const el = menu.el;
-    if (menu.kind === "pick") addStep(newStep("select", { selector: el.selector, value: opt.label, label: el.label || undefined }));
+    if (menu.kind === "pick") addStep(newStep("select", { selector: el.selector, value: opt.label, label: el.label || undefined, ref: el.ref }));
     // En mode naviguer, le worker enregistre lui-même le choix si « Enregistrer » est activé.
-    send({ type: "select", selector: el.selector, value: opt.value, label: opt.label, fieldLabel: el.label });
+    send({ type: "select", selector: el.selector, value: opt.value, label: opt.label, fieldLabel: el.label, ref: el.ref });
     setMenu(null);
     screen.current?.focus();
   };
@@ -287,6 +288,9 @@ export default function RecorderPage() {
           },
         });
       }
+      // La vidéo de cet enregistrement sera rangée avec le flow (le worker l'envoie à la fermeture).
+      send({ type: "linkFlow", flowId: target.id });
+      await new Promise((r) => setTimeout(r, 400));
       ws.current?.close();
       router.push(`/flows/${target.id}`);
     } catch (e) {

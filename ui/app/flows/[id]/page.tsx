@@ -12,7 +12,7 @@ import ScannerPanel from "@/components/ScannerPanel";
 import SettingsEditor from "@/components/SettingsEditor";
 import StepList from "@/components/StepList";
 import { useToast } from "@/components/useToast";
-import { api } from "@/lib/api";
+import { api, flowRecordingUrl } from "@/lib/api";
 import { RUN_STATUS_LABEL } from "@/lib/labels";
 import { countSteps, previewTemplate } from "@/lib/steps";
 import type { Flow, FlowDefinition, Run } from "@/lib/types";
@@ -34,6 +34,7 @@ export default function FlowEditorPage() {
 
   const [flow, setFlow] = useState<Flow | null>(null);
   const [saved, setSaved] = useState<string>("");
+  const [hasRecording, setHasRecording] = useState(false);
   const [tab, setTab] = useState<Tab>("steps");
   const [json, setJson] = useState("");
   const [runs, setRuns] = useState<Run[]>([]);
@@ -175,6 +176,15 @@ export default function FlowEditorPage() {
             ))}
           </div>
 
+          {tab === "steps" && (
+            <details className="recording" style={{ display: hasRecording ? "block" : "none" }}>
+              <summary>Revoir la vidéo de l&apos;enregistrement</summary>
+              <div className="video-box">
+                <video controls preload="metadata" src={flowRecordingUrl(flow.id)}
+                       onLoadedMetadata={() => setHasRecording(true)} onError={() => setHasRecording(false)} />
+              </div>
+            </details>
+          )}
           {tab === "steps" && (
             <StepList steps={def.steps} onChange={(steps) => setDef({ steps })} emptyHint={
               <div className="stack" style={{ alignItems: "center" }}>

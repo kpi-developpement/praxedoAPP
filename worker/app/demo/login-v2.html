@@ -1,0 +1,37 @@
+<!doctype html>
+<html lang="fr">
+<head><meta charset="utf-8"><title>Connexion (nouvelle version) - Démo interventions</title><link rel="stylesheet" href="style.css"></head>
+<body>
+<header><strong>Démo Interventions</strong> <small>nouvelle version du site</small></header>
+<main>
+  <h1>Connexion</h1>
+  <p id="loading">Chargement…</p>
+  <div id="slot"></div>
+</main>
+<script>
+  // Même page que login.html, mais « le site a changé » depuis l'enregistrement :
+  // autres id, autres name, autres classes, et le formulaire n'arrive qu'après 1,5 s (site lent).
+  setTimeout(() => {
+    document.getElementById("loading").remove();
+    document.getElementById("slot").innerHTML = `
+      <form class="auth-v2">
+        <div class="row"><label for="f-7c1">Utilisateur</label>
+          <input id="f-7c1" name="login" class="field" autocomplete="off"></div>
+        <div class="row"><label for="f-9e4">Mot de passe</label>
+          <input id="f-9e4" name="secret" class="field" type="password"></div>
+        <div><button class="btn btn-main" type="submit">Se connecter</button></div>
+        <p class="error" hidden>Utilisateur et mot de passe obligatoires</p>
+      </form>`;
+    const form = document.querySelector("form.auth-v2");
+    form.addEventListener("submit", (e) => {
+      e.preventDefault();
+      const user = document.getElementById("f-7c1").value.trim();
+      const pass = document.getElementById("f-9e4").value;
+      if (!user || !pass) { form.querySelector(".error").hidden = false; return; }
+      localStorage.setItem("demo_user", user);
+      setTimeout(() => { location.href = "interventions.html" + location.search; }, 200);
+    });
+  }, 1500);
+</script>
+</body>
+</html>
