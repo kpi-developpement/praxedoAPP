@@ -117,6 +117,21 @@ jobs:
                           break
           asyncio.run(main())
           PY
+      - name: Captures de l'UI (rendu réel, pour vérification)
+        continue-on-error: true
+        run: |
+          pip install playwright==1.49.1
+          python -m playwright install --with-deps chromium
+          RUN=$(curl -fs http://localhost:7322/api/runs | jq '.[0].id' 2>/dev/null || echo 1)
+          python ci/ui_screens.py ui-screens "$RUN"
+      - name: Envoyer les captures
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: ui-screens
+          path: ui-screens
+          if-no-files-found: ignore
+          retention-days: 7
       - name: Logs en cas d'échec
         if: failure()
         run: docker compose logs --tail=200

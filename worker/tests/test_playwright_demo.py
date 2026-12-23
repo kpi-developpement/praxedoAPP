@@ -295,3 +295,77 @@ def test_record_once_then_replay_on_changed_slow_page(server, tmp_path):
     assert list((tmp_path / "run").glob("*.webm"))
     data = [e for e in events if e["type"] == "data"][-1]
     assert len(data["heals"]) == 3
+
+
+def test_recorder_behaves_like_chrome(server):
+    """Souris réelle (appui / relâchement), taille de la fenêtre de l'app, boîte de dialogue, copier,
+    et actions détectées toutes seules avec le numéro de clic (pour l'image de l'endroit cliqué)."""
+    from app.recorder import RecorderSession
+
+    class FakeWs:
+        def __init__(self):
+            self.messages: list[dict] = []
+
+        async def send_json(self, m):
+            self.messages.append(m)
+
+    async def go():
+        async with playwright.async_playwright() as p:
+            browser = await p.chromium.launch()
+            rec = RecorderSession(None)
+            ws = FakeWs()
+            rec.ws = ws
+            await rec.start(browser, f"{server}/login.html", None)
+            r = rec.recorder
+            await r.handle({"type": "viewport", "width": 1000, "height": 640})
+            await r.handle({"type": "mode", "mode": "navigate", "record": True})
+            page = rec.page
+            assert page.viewport_size == {"width": 1000, "height": 640}
+
+            async def center(sel):
+                box = await page.locator(sel).bounding_box()
+                return box["x"] + box["width"] / 2, box["y"] + box["height"] / 2
+
+            x, y = await center("#username")
+            await r.handle({"type": "down", "x": x, "y": y, "seq": 1})
+            await r.handle({"type": "up", "x": x, "y": y, "click": True, "seq": 1})
+            for ch in "demo":
+                await r.handle({"type": "key", "key": ch})
+            # double-clic : sélectionne le mot, puis Ctrl+C dans l'app renvoie le texte sélectionné
+            await r.handle({"type": "down", "x": x, "y": y, "count": 1, "seq": 2})
+            await r.handle({"type": "up", "x": x, "y": y, "count": 1, "click": True, "seq": 2})
+            await r.handle({"type": "down", "x": x, "y": y, "count": 2, "seq": 3})
+            await r.handle({"type": "up", "x": x, "y": y, "count": 2, "click": True, "seq": 3})
+            await r.handle({"type": "copy"})
+            # une boîte confirm() du site : l'app répond OK
+            await page.evaluate("""() => { const b = document.createElement('button'); b.id = 'ask'; b.textContent = 'Vraiment ?';
+                b.onclick = () => { document.body.dataset.answer = confirm('Continuer ?') ? 'oui' : 'non'; };
+                document.querySelector('main').appendChild(b); }""")
+            x2, y2 = await center("#ask")
+
+            async def answer():
+                for _ in range(100):
+                    if any(m["type"] == "dialog" for m in ws.messages):
+                        await rec.answer_dialog(True, None)
+                        return
+                    await asyncio.sleep(0.05)
+
+            task = asyncio.create_task(answer())
+            await r.handle({"type": "down", "x": x2, "y": y2, "seq": 4})
+            await r.handle({"type": "up", "x": x2, "y": y2, "click": True, "seq": 4})
+            await task
+            answer_value = await page.evaluate("() => document.body.dataset.answer")
+            frames = [m for m in ws.messages if m["type"] == "frame"]
+            await asyncio.sleep(0.3)
+            await rec.close(None)
+            await browser.close()
+            return ws.messages, answer_value, frames
+
+    messages, answer_value, frames = asyncio.run(go())
+    steps = [m["step"] for m in messages if m["type"] == "step"]
+    assert [(s["type"], s.get("seq")) for s in steps] == [("type", 1), ("click", 4)], steps
+    assert steps[0]["value"] == "demo"
+    assert {"type": "clipboard", "text": "demo"} in messages
+    assert any(m["type"] == "dialog" and m["message"] == "Continuer ?" for m in messages)
+    assert answer_value == "oui"
+    assert frames and frames[-1]["width"] == 1000

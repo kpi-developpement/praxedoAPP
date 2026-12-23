@@ -20,7 +20,7 @@
       install();
       const box = document.getElementById("__praxedo_box");
       const tip = document.getElementById("__praxedo_tip");
-      if (!box || !tip || window.__praxedoHighlight === false) return;
+      if (!box || !tip || window.__praxedoHighlight !== true) return;
       let el = e.target;
       const t = el.closest && el.closest("button, a[href], input, select, textarea, label, [role=button], [role=link], [onclick]");
       if (t) el = t;

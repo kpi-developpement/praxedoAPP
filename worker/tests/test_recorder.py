@@ -51,6 +51,14 @@ class Mouse:
 
     async def move(self, x, y):
         self.page.calls.append(("move", x, y))
+        self.pos = (x, y)
+
+    async def down(self, button="left", click_count=1):
+        self.page.calls.append(("down", *self.pos))
+
+    async def up(self, button="left", click_count=1):
+        # un appui + relâchement au même endroit = un clic, comme dans le vrai Chromium
+        await self.click(*self.pos)
 
     async def wheel(self, dx, dy):
         self.page.calls.append(("wheel", dx, dy))
@@ -191,3 +199,33 @@ def test_variable_names():
     assert variable_name({"isPassword": True}) == "motDePasse"
     assert variable_name({"label": "Adresse e-mail"}) == "adresseEMail"
     assert variable_name({"label": ""}) == "valeur"
+
+
+def test_mouse_down_up_like_chrome_keeps_click_number_for_the_picture():
+    """L'app envoie appui + relâchement (comme une vraie souris) avec un numéro : le step le garde,
+    pour que l'app y accroche l'image de l'endroit cliqué. Un glisser (sélection de texte) n'est pas un clic."""
+    async def go(rec):
+        await rec.handle({"type": "mode", "mode": "navigate", "record": True})
+        await rec.handle({"type": "down", "x": 10, "y": 10, "seq": 1})
+        await rec.handle({"type": "up", "x": 10, "y": 10, "click": True, "seq": 1})
+        for ch in "ok":
+            await rec.handle({"type": "key", "key": ch})
+        await rec.handle({"type": "down", "x": 10, "y": 90, "seq": 2})
+        await rec.handle({"type": "up", "x": 10, "y": 90, "click": True, "seq": 2})
+        await rec.handle({"type": "down", "x": 10, "y": 90, "seq": 3})
+        await rec.handle({"type": "up", "x": 10, "y": 90, "click": False, "seq": 3})  # glisser
+
+    steps, sent, page = run(go)
+    assert [(s["type"], s.get("seq")) for s in steps] == [("type", 1), ("click", 2)]
+
+
+def test_pick_tool_describes_on_release_without_pressing():
+    async def go(rec):
+        await rec.handle({"type": "mode", "mode": "pick", "record": False})
+        await rec.handle({"type": "down", "x": 10, "y": 90, "seq": 1})
+        await rec.handle({"type": "up", "x": 10, "y": 90, "click": True, "seq": 1})
+
+    steps, sent, page = run(go)
+    assert steps == []
+    assert [m for m in sent if m["type"] == "picked"][0]["element"]["selector"] == 'input[type="submit"][value="Suivant"]'
+    assert not [c for c in page.calls if c[0] in ("down", "click")]

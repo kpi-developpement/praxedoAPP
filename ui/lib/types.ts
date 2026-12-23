@@ -58,6 +58,9 @@ export interface ElementRef {
   candidates?: string[];
   fingerprint?: Record<string, unknown>;
   shot?: string | null;
+  /** Image de la page autour de l'endroit cliqué (JPEG base64) et position du clic dans cette image. */
+  clickShot?: string;
+  clickPoint?: { x: number; y: number; w: number; h: number };
 }
 
 export interface Heal {

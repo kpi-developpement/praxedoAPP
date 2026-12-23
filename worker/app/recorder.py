@@ -1,9 +1,12 @@
 """Enregistreur en direct.
 
 Le worker ouvre le site dans son Chromium et envoie l'image de la page à l'app (screencast).
-L'app renvoie la souris et le clavier. Deux modes :
-  - « pick » (sélection) : un clic ne clique pas, il décrit l'élément visé (l'app propose Cliquer, Saisir, Extraire...)
-  - « navigate » (naviguer) : les actions sont faites sur la page ; si record=True, elles deviennent des steps.
+L'app renvoie la souris (appui, déplacement, relâchement : clics, double-clics, glisser, sélection de texte),
+le clavier, le presse-papiers et la taille de sa fenêtre. Deux modes :
+  - « navigate » (par défaut) : on utilise le site comme dans Chrome ; si record=True (par défaut dans l'app),
+    chaque action devient un step, sans rien changer.
+  - « pick » (outil « Choisir un élément ») : un clic ne clique pas, il décrit l'élément visé
+    (l'app propose Cliquer, Saisir, Extraire, Attendre...).
 
 Les sélecteurs viennent du même moteur que le HTML collé (htmlsel.convert), en gardant le premier candidat
 unique sur la page. Un mot de passe n'est jamais lu : il devient toujours une variable {{...}}.
@@ -29,6 +32,18 @@ OVERLAY_JS = (JS_DIR / "overlay.js").read_text(encoding="utf-8")
 
 MAX_DELAY_MS = 5000
 VIEWPORT = {"width": 1280, "height": 800}
+MIN_VIEWPORT = (640, 400)
+MAX_VIEWPORT = (1920, 1200)
+
+CURSOR_JS = """([x, y]) => {
+  const el = document.elementFromPoint(x, y);
+  if (!el) return "default";
+  const c = getComputedStyle(el).cursor;
+  if (c && c !== "auto") return c;
+  if (el.closest("a[href], button, [role=button], label[for], summary, select")) return "pointer";
+  if (el.closest("input:not([type=checkbox]):not([type=radio]):not([type=submit]):not([type=button]), textarea, [contenteditable=true]")) return "text";
+  return "default";
+}"""
 KEYS_THAT_LEAVE_FIELD = {"Enter", "Tab", "Escape"}
 
 SendFn = Callable[[dict[str, Any]], Awaitable[None]]
@@ -55,8 +70,12 @@ class Recorder:
     def __init__(self, page: Any, send: SendFn):
         self.page = page
         self.send = send
-        self.mode = "pick"
+        self.mode = "pick"  # l'app envoie le mode voulu dès la connexion (naviguer + enregistrer)
         self.record = False
+        self.pending: dict | None = None      # élément sous le dernier appui de souris (avant que la page change)
+        self.cursor = "default"
+        self.last_cursor_check = 0.0
+        self.on_viewport: Callable[[int, int], Awaitable[None]] | None = None
         self.focused: dict | None = None
         self.last_action = time.monotonic()
         self.variables: dict[str, str] = {}
@@ -109,6 +128,9 @@ class Recorder:
         return min(max(ms // 100 * 100, 0), MAX_DELAY_MS)
 
     async def emit_step(self, step: dict):
+        # seq : numéro de l'appui de souris dans l'app, pour y accrocher l'image de l'endroit cliqué
+        if step.get("seq") is None:
+            step.pop("seq", None)
         step.setdefault("id", _new_id())
         step["delayBeforeMs"] = self.delay()
         await self.send({"type": "step", "step": step})
@@ -129,7 +151,7 @@ class Recorder:
             name = field["variable"]
             self.variables.setdefault(name, "")
             await self.emit_step({"type": "type", "selector": field["selector"], "value": "{{" + name + "}}",
-                                  "label": field["label"] or "Mot de passe", "ref": field.get("ref")})
+                                  "label": field["label"] or "Mot de passe", "ref": field.get("ref"), "seq": field.get("seq")})
             await self.send({"type": "variable", "name": name})
             return
         try:
@@ -138,12 +160,13 @@ class Recorder:
             return
         if value != field["initial"]:
             await self.emit_step({"type": "type", "selector": field["selector"], "value": value,
-                                  "label": field["label"] or None, "ref": field.get("ref")})
+                                  "label": field["label"] or None, "ref": field.get("ref"), "seq": field.get("seq")})
 
-    async def track_focus(self):
+    async def track_focus(self, seq: Any = None):
         info = await self.inspect(active=True)
         if info and info.get("isTextField"):
             self.focused = {
+                "seq": seq,
                 "selector": info["selector"],
                 "isPassword": bool(info.get("isPassword")),
                 "initial": info.get("value", ""),
@@ -160,23 +183,51 @@ class Recorder:
         if kind == "mode":
             self.mode = msg.get("mode", self.mode)
             self.record = bool(msg.get("record", self.record))
+            await self.apply_highlight()
             if self.record:
                 self.last_action = time.monotonic()
                 await self.track_focus()
             return
         if kind == "move":
             await page.mouse.move(msg["x"], msg["y"])
+            await self.update_cursor(msg["x"], msg["y"])
+            return
+        if kind == "down":
+            await self.down(msg)
+            return
+        if kind == "up":
+            await self.up(msg)
+            return
+        if kind == "viewport":
+            w = int(min(max(msg.get("width", VIEWPORT["width"]), MIN_VIEWPORT[0]), MAX_VIEWPORT[0]))
+            h = int(min(max(msg.get("height", VIEWPORT["height"]), MIN_VIEWPORT[1]), MAX_VIEWPORT[1]))
+            await page.set_viewport_size({"width": w, "height": h})
+            if self.on_viewport:
+                await self.on_viewport(w, h)
+            return
+        if kind == "forward":
+            await self.flush_field()
+            await page.go_forward(wait_until="domcontentloaded")
+            return
+        if kind == "copy":
+            # Ctrl+C dans l'app : on renvoie le texte sélectionné sur la page pour le presse-papiers de l'utilisateur
+            try:
+                text = await page.evaluate("() => { const a = document.activeElement; "
+                                           "if (a && 'selectionStart' in a && a.type !== 'password') "
+                                           "return a.value.substring(a.selectionStart, a.selectionEnd); "
+                                           "return String(getSelection() || ''); }")
+            except Exception:  # noqa: BLE001
+                text = ""
+            await self.send({"type": "clipboard", "text": text or ""})
             return
         if kind == "dblclick":
-            await self.flush_field()
             await page.mouse.dblclick(msg["x"], msg["y"])
-            await self.track_focus()
             return
         if kind == "wheel":
             await page.mouse.wheel(msg.get("dx", 0), msg.get("dy", 0))
             return
         if kind == "click":
-            await self.click(msg["x"], msg["y"])
+            await self.click(msg["x"], msg["y"], msg.get("seq"))
             return
         if kind == "select":
             await self.flush_field()
@@ -232,24 +283,78 @@ class Recorder:
             await self.send({"type": "picked", "element": await self.inspect(msg["x"], msg["y"]), "x": msg["x"], "y": msg["y"]})
             return
 
-    async def click(self, x: float, y: float):
+    async def click(self, x: float, y: float, seq: Any = None):
+        """Clic simple (ancien message « click ») : appui + relâchement au même endroit."""
+        await self.down({"x": x, "y": y, "seq": seq})
+        await self.up({"x": x, "y": y, "click": True, "seq": seq})
+
+    async def down(self, msg: dict):
+        x, y = msg["x"], msg["y"]
+        button = msg.get("button", "left")
+        count = int(msg.get("count", 1) or 1)
+        self.pending = None
         if self.mode == "pick":
+            return
+        if count == 1 and button == "left":
+            await self.flush_field()
+            # On décrit l'élément AVANT d'appuyer : le clic peut changer la page.
             info = await self.inspect(x, y)
-            await self.send({"type": "picked", "element": info, "x": x, "y": y})
+            if info and info.get("isSelect"):
+                # La liste déroulante native n'apparaît pas dans l'image : l'app affiche les options.
+                await self.send({"type": "selectOptions", "element": info, "x": x, "y": y})
+                return
+            self.pending = {"info": info, "seq": msg.get("seq"), "x": x, "y": y}
+        await self.page.mouse.move(x, y)
+        await self.page.mouse.down(button=button, click_count=count)
+
+    async def up(self, msg: dict):
+        x, y = msg["x"], msg["y"]
+        button = msg.get("button", "left")
+        count = int(msg.get("count", 1) or 1)
+        if self.mode == "pick":
+            if msg.get("click", True):
+                info = await self.inspect(x, y)
+                await self.send({"type": "picked", "element": info, "x": x, "y": y})
             return
-        await self.flush_field()
-        info = await self.inspect(x, y)
-        if info and info.get("isSelect"):
-            # La liste déroulante native n'apparaît pas dans l'image : l'app affiche les options.
-            await self.send({"type": "selectOptions", "element": info, "x": x, "y": y})
-            return
-        if info and info.get("isFrame"):
-            await self.send({"type": "info", "message": "Élément dans une iframe : non géré en v1, l'action n'est pas enregistrée."})
-        elif self.record and info and not info.get("isTextField"):
+        pending, self.pending = self.pending, None
+        if pending is None and count == 1 and button == "left":
+            return  # appui sur une liste déroulante : l'app a affiché les options
+        await self.page.mouse.move(x, y)
+        info = pending["info"] if pending else None
+        is_click = bool(msg.get("click", True)) and count == 1 and button == "left"
+        if is_click and info and info.get("isFrame"):
+            await self.send({"type": "info", "message": "Élément dans une iframe : non géré pour l'instant, l'action n'est pas enregistrée."})
+        elif is_click and self.record and info and not info.get("isTextField"):
             await self.emit_step({"type": "click", "selector": info["selector"],
-                                  "label": (info.get("text") or info.get("label") or None), "ref": info.get("ref")})
-        await self.page.mouse.click(x, y)
-        await self.track_focus()
+                                  "label": (info.get("text") or info.get("label") or None), "ref": info.get("ref"),
+                                  "seq": pending.get("seq")})
+        await self.page.mouse.up(button=button, click_count=count)
+        if is_click:
+            await self.track_focus(pending.get("seq") if pending else None)
+
+    async def update_cursor(self, x: float, y: float):
+        """Forme du curseur sous la souris (main sur un lien, barre sur un champ...), comme dans Chrome."""
+        now = time.monotonic()
+        if now - self.last_cursor_check < 0.12:
+            return
+        self.last_cursor_check = now
+        try:
+            cursor = await self.page.evaluate(CURSOR_JS, [x, y])
+        except Exception:  # noqa: BLE001 - page en cours de navigation
+            return
+        if cursor != self.cursor:
+            self.cursor = cursor
+            await self.send({"type": "cursor", "cursor": cursor})
+
+    async def apply_highlight(self):
+        """Le cadre bleu sur l'élément survolé ne sert qu'à l'outil « Choisir un élément »."""
+        try:
+            await self.page.evaluate("(on) => { window.__praxedoHighlight = on; "
+                                     "if (!on) { for (const id of ['__praxedo_box', '__praxedo_tip']) "
+                                     "{ const e = document.getElementById(id); if (e) e.style.display = 'none'; } } }",
+                                     self.mode == "pick")
+        except Exception:  # noqa: BLE001
+            pass
 
     async def key(self, key: str):
         if key in KEYS_THAT_LEAVE_FIELD and self.focused:
@@ -296,6 +401,8 @@ class RecorderSession:
         self.recorder: Recorder | None = None
         self.send_lock = asyncio.Lock()
         self.created = time.monotonic()
+        self.viewport = dict(VIEWPORT)
+        self.dialog: Any = None
 
     async def send(self, message: dict):
         if self.ws is None:
@@ -320,6 +427,7 @@ class RecorderSession:
         page = await self.context.new_page()
         self.first_page = page
         self.recorder = Recorder(page, self.send)
+        self.recorder.on_viewport = self.resize
         await self.attach_page(page)
         try:
             await page.goto(url, wait_until="domcontentloaded", timeout=30_000)
@@ -330,18 +438,85 @@ class RecorderSession:
         self.page = page
         if self.recorder:
             self.recorder.page = page
+        if page.viewport_size != self.viewport:
+            try:
+                await page.set_viewport_size(self.viewport)
+            except Exception:  # noqa: BLE001
+                pass
         page.on("framenavigated", lambda frame: asyncio.create_task(self.on_navigate(frame)))
+        page.on("load", lambda _p: asyncio.create_task(self.on_load(page)))
+        page.on("dialog", lambda d: asyncio.create_task(self.on_dialog(d)))
+        page.on("close", lambda _p: asyncio.create_task(self.on_close(page)))
         self.cdp = await self.context.new_cdp_session(page)
         self.cdp.on("Page.screencastFrame", lambda params: asyncio.create_task(self.on_frame(params)))
+        await self.start_screencast()
+
+    async def start_screencast(self):
         await self.cdp.send("Page.startScreencast", {
-            "format": "jpeg", "quality": 70, "everyNthFrame": 1, "maxWidth": VIEWPORT["width"], "maxHeight": VIEWPORT["height"],
+            "format": "jpeg", "quality": 80, "everyNthFrame": 1,
+            "maxWidth": self.viewport["width"], "maxHeight": self.viewport["height"],
         })
+
+    async def resize(self, width: int, height: int):
+        """L'app a changé de taille : la page prend exactement la taille de l'écran de l'app (image nette, 1 pour 1)."""
+        self.viewport = {"width": width, "height": height}
+        try:
+            await self.cdp.send("Page.stopScreencast")
+            await self.start_screencast()
+        except Exception:  # noqa: BLE001
+            pass
+
+    async def on_load(self, page: Any):
+        if page != self.page:
+            return
+        if self.recorder:
+            await self.recorder.apply_highlight()
+        try:
+            title = await page.title()
+        except Exception:  # noqa: BLE001
+            title = ""
+        await self.send({"type": "title", "title": title, "url": page.url})
+
+    async def on_dialog(self, dialog: Any):
+        """alert / confirm / prompt : l'app les affiche et l'utilisateur répond, comme dans Chrome."""
+        self.dialog = dialog
+        await self.send({"type": "dialog", "kind": dialog.type, "message": dialog.message,
+                         "default": dialog.default_value})
+        for _ in range(1200):  # 2 minutes au plus
+            if self.dialog is not dialog:
+                return
+            await asyncio.sleep(0.1)
+        try:
+            await dialog.dismiss()
+        except Exception:  # noqa: BLE001
+            pass
+        self.dialog = None
+
+    async def answer_dialog(self, accept: bool, text: str | None):
+        dialog, self.dialog = self.dialog, None
+        if dialog is None:
+            return
+        try:
+            if accept:
+                await dialog.accept(text) if dialog.type == "prompt" else await dialog.accept()
+            else:
+                await dialog.dismiss()
+        except Exception:  # noqa: BLE001
+            pass
+
+    async def on_close(self, page: Any):
+        """Onglet fermé par le site : on revient sur l'onglet précédent."""
+        if page != self.page or self.context is None:
+            return
+        others = [p for p in self.context.pages if p != page and not p.is_closed()]
+        if others:
+            await self.attach_page(others[-1])
+            await self.send({"type": "url", "url": others[-1].url})
 
     async def switch_page(self, page: Any):
         if page == self.page:
             return
-        await self.send({"type": "info", "message": "La page a ouvert un nouvel onglet : l'enregistreur le suit. "
-                                                    "Les onglets ne sont pas gérés dans les flows en v1."})
+        await self.send({"type": "info", "message": "Le site a ouvert un nouvel onglet : l'enregistreur le suit."})
         try:
             await self.cdp.send("Page.stopScreencast")
         except Exception:  # noqa: BLE001
@@ -349,7 +524,10 @@ class RecorderSession:
         await self.attach_page(page)
 
     async def on_frame(self, params: dict):
-        await self.send({"type": "frame", "data": params["data"], "width": VIEWPORT["width"], "height": VIEWPORT["height"]})
+        meta = params.get("metadata") or {}
+        await self.send({"type": "frame", "data": params["data"],
+                         "width": int(meta.get("deviceWidth") or self.viewport["width"]),
+                         "height": int(meta.get("deviceHeight") or self.viewport["height"])})
         try:
             await self.cdp.send("Page.screencastFrameAck", {"sessionId": params["sessionId"]})
         except Exception:  # noqa: BLE001 - page fermée

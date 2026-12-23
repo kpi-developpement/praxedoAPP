@@ -421,20 +421,37 @@ async def recorder_ws(ws: WebSocket, rec_id: str, key: str = ""):
         return
     await ws.accept()
     rec.ws = ws
-    await rec.send({"type": "ready", "url": rec.page.url, "width": 1280, "height": 800})
+    await rec.send({"type": "ready", "url": rec.page.url, **rec.viewport})
     shot = await rec.screenshot()
     if shot:
-        await rec.send({"type": "frame", "data": shot, "width": 1280, "height": 800})
+        await rec.send({"type": "frame", "data": shot, **rec.viewport})
+
+    # Les actions sont faites dans l'ordre, une par une. La réponse à une boîte de dialogue (alert, confirm)
+    # passe devant : sinon le clic qui a ouvert la boîte attendrait pour toujours.
+    queue: asyncio.Queue = asyncio.Queue()
+
+    async def consume():
+        while True:
+            item = await queue.get()
+            try:
+                await rec.recorder.handle(item)
+            except Exception as exc:  # noqa: BLE001 - on garde la session ouverte
+                await rec.send({"type": "error", "message": str(exc).splitlines()[0][:300]})
+
+    consumer = asyncio.create_task(consume())
     try:
         while True:
             msg = await ws.receive_json()
-            try:
-                await rec.recorder.handle(msg)
-            except Exception as exc:  # noqa: BLE001 - on garde la session ouverte
-                await rec.send({"type": "error", "message": str(exc).splitlines()[0][:300]})
+            if msg.get("type") == "dialog":
+                await rec.answer_dialog(bool(msg.get("accept")), msg.get("text"))
+            elif msg.get("type") == "move" and not queue.empty():
+                continue  # la souris a déjà bougé plus loin : inutile de rejouer chaque position
+            else:
+                await queue.put(msg)
     except WebSocketDisconnect:
         pass
     finally:
+        consumer.cancel()
         rec.ws = None
         await _close_recorder(rec_id)
 

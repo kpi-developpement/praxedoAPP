@@ -2,12 +2,14 @@
 
 import { useRouter } from "next/navigation";
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
+import { ArrowLeft, ArrowRight, Crosshair, Lock, Pause, Play, RotateCw, Trash2, X } from "lucide-react";
 
+import ClickShot from "@/components/ClickShot";
 import { EditorContext } from "@/components/EditorContext";
 import StepList from "@/components/StepList";
 import { useToast } from "@/components/useToast";
 import { api, recorderSocketUrl } from "@/lib/api";
-import { newStep } from "@/lib/steps";
+import { newStep, sentence } from "@/lib/steps";
 import type { ElementRef, Flow, Step } from "@/lib/types";
 
 /** Élément décrit par le worker (sélecteur déjà choisi par le même moteur que le HTML collé). */
@@ -30,9 +32,46 @@ interface Picked {
 }
 
 type Mode = "pick" | "navigate";
-const SHORTCUTS = ["s", "n", "r", "z"];
-const VIEW_W = 1280;
-const VIEW_H = 800;
+type Dialog = { kind: string; message: string; default: string };
+const SHORTCUTS = ["s", "r", "z"];
+const SHOT_W = 400;
+const SHOT_H = 240;
+
+/** Découpe l'image actuelle de la page autour du clic (ce que l'utilisateur voyait juste avant de cliquer).
+ *  Les champs mot de passe sont déjà illisibles dans cette image (masqués par le worker). */
+function cropAround(img: HTMLImageElement, x: number, y: number): { shot: string; point: { x: number; y: number; w: number; h: number } } | null {
+  if (!img.naturalWidth) return null;
+  const sx = Math.min(Math.max(0, x - SHOT_W / 2), Math.max(0, img.naturalWidth - SHOT_W));
+  const sy = Math.min(Math.max(0, y - SHOT_H / 2), Math.max(0, img.naturalHeight - SHOT_H));
+  const w = Math.min(SHOT_W, img.naturalWidth);
+  const h = Math.min(SHOT_H, img.naturalHeight);
+  const canvas = document.createElement("canvas");
+  canvas.width = w;
+  canvas.height = h;
+  const ctx = canvas.getContext("2d");
+  if (!ctx) return null;
+  ctx.drawImage(img, sx, sy, w, h, 0, 0, w, h);
+  const data = canvas.toDataURL("image/jpeg", 0.62).split(",")[1];
+  return { shot: data, point: { x: x - sx, y: y - sy, w, h } };
+}
+
+function copyText(text: string): boolean {
+  if (navigator.clipboard && window.isSecureContext) {
+    navigator.clipboard.writeText(text).catch(() => undefined);
+    return true;
+  }
+  // Serveur en http (ex : http://10.10.10.25) : l'API du presse-papiers n'existe pas, on passe par une zone de texte.
+  const area = document.createElement("textarea");
+  area.value = text;
+  area.style.position = "fixed";
+  area.style.opacity = "0";
+  document.body.appendChild(area);
+  area.select();
+  let ok = false;
+  try { ok = document.execCommand("copy"); } catch { ok = false; }
+  area.remove();
+  return ok;
+}
 
 export default function RecorderPage() {
   const router = useRouter();
@@ -41,24 +80,34 @@ export default function RecorderPage() {
   const [flowId, setFlowId] = useState<number | "">("");
   const [url, setUrl] = useState("");
   const [startUrl, setStartUrl] = useState("");
-  const [currentUrl, setCurrentUrl] = useState("");
+  const [address, setAddress] = useState("");
+  const [title, setTitle] = useState("");
   const [status, setStatus] = useState<"idle" | "starting" | "live" | "closed">("idle");
   const [hasFrame, setHasFrame] = useState(false);
-  const [mode, setMode] = useState<Mode>("pick");
-  const [record, setRecord] = useState(false);
+  const [mode, setMode] = useState<Mode>("navigate");
+  const [record, setRecord] = useState(true);
   const [steps, setSteps] = useState<Step[]>([]);
+  const [detailed, setDetailed] = useState(false);
   const [variables, setVariables] = useState<Record<string, string>>({});
   const [menu, setMenu] = useState<{ el: Picked; left: number; top: number; kind: "pick" | "select" } | null>(null);
+  const [dialog, setDialog] = useState<Dialog | null>(null);
+  const [dialogText, setDialogText] = useState("");
   const [typed, setTyped] = useState("");
   const [varName, setVarName] = useState("");
   const [newName, setNewName] = useState("Flow enregistré");
   const [saving, setSaving] = useState(false);
+  const [flash, setFlash] = useState<{ x: number; y: number; n: number } | null>(null);
 
   const ws = useRef<WebSocket | null>(null);
   const session = useRef<string | null>(null);
   const screen = useRef<HTMLDivElement>(null);
   const img = useRef<HTMLImageElement>(null);
+  const editingAddress = useRef(false);
+  const frameSize = useRef({ w: 1280, h: 800 });
   const lastMove = useRef(0);
+  const seq = useRef(0);
+  const press = useRef<{ x: number; y: number; cx: number; cy: number; seq: number; button: string; count: number } | null>(null);
+  const shots = useRef(new Map<number, { shot: string; point: { x: number; y: number; w: number; h: number } }>());
   const wheel = useRef<{ dx: number; dy: number; timer: ReturnType<typeof setTimeout> | null }>({ dx: 0, dy: 0, timer: null });
 
   useEffect(() => {
@@ -80,7 +129,34 @@ export default function RecorderPage() {
     if (ws.current?.readyState === WebSocket.OPEN) ws.current.send(JSON.stringify(msg));
   }, []);
 
+  /** La page du worker prend la taille exacte de l'écran : image nette, sans bandes, comme une vraie fenêtre. */
+  const viewportOf = useCallback(() => {
+    const el = screen.current;
+    if (!el) return { width: 1280, height: 800 };
+    const width = Math.round(el.clientWidth);
+    const height = Math.round(Math.min(width * 0.66, Math.max(420, window.innerHeight - el.getBoundingClientRect().top - 24)));
+    return { width, height };
+  }, []);
+
+  useEffect(() => {
+    if (status !== "live" || !screen.current) return;
+    let timer: ReturnType<typeof setTimeout> | null = null;
+    const obs = new ResizeObserver(() => {
+      if (timer) clearTimeout(timer);
+      timer = setTimeout(() => send({ type: "viewport", ...viewportOf() }), 250);
+    });
+    obs.observe(screen.current);
+    return () => { obs.disconnect(); if (timer) clearTimeout(timer); };
+  }, [status, send, viewportOf]);
+
   const addStep = useCallback((step: Step) => setSteps((s) => [...s, step]), []);
+
+  const onStep = useCallback((raw: Step & { seq?: number }) => {
+    const { seq: n, ...step } = raw;
+    const shot = n !== undefined ? shots.current.get(n) : undefined;
+    if (shot) step.ref = { ...(step.ref ?? {}), clickShot: shot.shot, clickPoint: shot.point };
+    addStep(step);
+  }, [addStep]);
 
   const start = async () => {
     if (!url) return;
@@ -96,6 +172,8 @@ export default function RecorderPage() {
       socket.onopen = () => {
         setStatus("live");
         setStartUrl((u) => u || url);
+        setAddress(url);
+        socket.send(JSON.stringify({ type: "viewport", ...viewportOf() }));
         socket.send(JSON.stringify({ type: "mode", mode, record }));
         screen.current?.focus();
       };
@@ -105,14 +183,19 @@ export default function RecorderPage() {
         const msg = JSON.parse(event.data);
         if (msg.type === "frame") {
           // L'image va directement dans la balise (pas de re-rendu React à chaque image : flux plus fluide).
+          frameSize.current = { w: msg.width, h: msg.height };
           if (img.current) img.current.src = `data:image/jpeg;base64,${msg.data}`;
           setHasFrame(true);
         }
-        else if (msg.type === "url" || msg.type === "ready") setCurrentUrl(msg.url);
-        else if (msg.type === "step") addStep(msg.step as Step);
+        else if (msg.type === "url" || msg.type === "ready") { if (!editingAddress.current) setAddress(msg.url); }
+        else if (msg.type === "title") { setTitle(msg.title || ""); if (!editingAddress.current) setAddress(msg.url); }
+        else if (msg.type === "cursor") { if (img.current) img.current.style.cursor = msg.cursor; }
+        else if (msg.type === "step") onStep(msg.step);
         else if (msg.type === "variable") setVariables((v) => ({ [msg.name]: v[msg.name] ?? "", ...v }));
         else if (msg.type === "picked" || msg.type === "selectOptions") openMenu(msg.element, msg.x, msg.y, msg.type === "picked" ? "pick" : "select");
         else if (msg.type === "tested") toast.show(`${msg.selector} : ${msg.count} élément(s) sur la page`, msg.count !== 1);
+        else if (msg.type === "clipboard") toast.show(msg.text ? (copyText(msg.text) ? "Texte copié" : "Copie refusée par le navigateur") : "Rien de sélectionné");
+        else if (msg.type === "dialog") { setDialog(msg); setDialogText(msg.default || ""); }
         else if (msg.type === "info") toast.show(msg.message);
         else if (msg.type === "error") toast.show(`Erreur : ${msg.message}`, true);
       };
@@ -134,10 +217,10 @@ export default function RecorderPage() {
       return;
     }
     const box = img.current?.getBoundingClientRect();
-    const scale = box ? box.width / VIEW_W : 1;
+    const scale = box ? box.width / frameSize.current.w : 1;
     setTyped(el.isPassword ? "" : el.value || "");
     setVarName(el.isPassword ? "motDePasse" : "");
-    setMenu({ el, kind, left: Math.min(x * scale + 8, (box?.width ?? 600) - 310), top: Math.min(y * scale + 8, (box?.height ?? 400) - 40) });
+    setMenu({ el, kind, left: Math.max(4, Math.min(x * scale + 8, (box?.width ?? 600) - 310)), top: Math.max(4, Math.min(y * scale + 8, (box?.height ?? 400) - 40)) });
   };
 
   const changeMode = (m: Mode, r: boolean) => {
@@ -149,45 +232,65 @@ export default function RecorderPage() {
   };
 
   const undo = useCallback(() => setSteps((s) => s.slice(0, -1)), []);
+  const removeAt = (i: number) => setSteps((s) => s.filter((_, j) => j !== i));
 
-  // Raccourcis : Alt+S sélectionner, Alt+N naviguer, Alt+R enregistrer, Alt+Z annuler le dernier step
+  // Raccourcis : Alt+S choisir un élément, Alt+R pause / reprise de l'enregistrement, Alt+Z annuler la dernière action
   useEffect(() => {
     const onShortcut = (e: KeyboardEvent) => {
       if (!e.altKey) return;
       const k = e.key.toLowerCase();
       if (!SHORTCUTS.includes(k)) return;
       e.preventDefault();
-      if (k === "s") changeMode("pick", false);
-      if (k === "n") changeMode("navigate", false);
+      if (k === "s") changeMode(mode === "pick" ? "navigate" : "pick", mode === "pick" ? record : record);
       if (k === "r") changeMode("navigate", !record);
       if (k === "z") undo();
     };
     window.addEventListener("keydown", onShortcut);
     return () => window.removeEventListener("keydown", onShortcut);
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [record, undo]);
+  }, [record, mode, undo]);
 
-  // ---- souris et clavier vers la page du worker
-  const point = (e: React.MouseEvent | React.WheelEvent) => {
+  // ---- souris et clavier vers la page du worker (coordonnées de la page, pas de l'écran)
+  const point = (e: { clientX: number; clientY: number }) => {
     const box = img.current!.getBoundingClientRect();
     return {
-      x: Math.round(((e.clientX - box.left) / box.width) * VIEW_W),
-      y: Math.round(((e.clientY - box.top) / box.height) * VIEW_H),
+      x: Math.round(((e.clientX - box.left) / box.width) * frameSize.current.w),
+      y: Math.round(((e.clientY - box.top) / box.height) * frameSize.current.h),
     };
   };
-  const onMove = (e: React.MouseEvent) => {
-    const now = Date.now();
-    if (now - lastMove.current < 50 || menu) return;
+  const buttonOf = (b: number) => (b === 2 ? "right" : b === 1 ? "middle" : "left");
+
+  const onPointerDown = (e: React.PointerEvent) => {
+    screen.current?.focus();
+    if (menu) { setMenu(null); return; }
+    if (status !== "live" || e.button > 2) return;
+    e.currentTarget.setPointerCapture(e.pointerId);
+    const p = point(e);
+    const n = ++seq.current;
+    const count = Math.max(1, Math.min(3, e.detail || 1));
+    press.current = { ...p, cx: e.clientX, cy: e.clientY, seq: n, button: buttonOf(e.button), count };
+    if (e.button === 0 && count === 1 && mode === "navigate" && record && img.current) {
+      const shot = cropAround(img.current, p.x, p.y);
+      if (shot) shots.current.set(n, shot);
+    }
+    const box = img.current?.getBoundingClientRect();
+    if (box && e.button === 0) setFlash({ x: e.clientX - box.left, y: e.clientY - box.top, n });
+    send({ type: "down", ...p, button: buttonOf(e.button), count, seq: n });
+  };
+  const onPointerMove = (e: React.PointerEvent) => {
+    if (status !== "live" || menu) return;
+    const now = performance.now();
+    if (now - lastMove.current < (press.current ? 16 : 33)) return;
     lastMove.current = now;
     send({ type: "move", ...point(e) });
   };
-  const onClick = (e: React.MouseEvent) => {
-    screen.current?.focus();
-    if (menu) {
-      setMenu(null);
-      return;
-    }
-    send({ type: "click", ...point(e) });
+  const onPointerUp = (e: React.PointerEvent) => {
+    const pr = press.current;
+    press.current = null;
+    if (!pr || status !== "live") return;
+    const moved = Math.hypot(e.clientX - pr.cx, e.clientY - pr.cy);
+    send({ type: "up", ...point(e), button: pr.button, count: pr.count, click: moved < 6, seq: pr.seq });
+    if (shots.current.size > 200) shots.current.delete(shots.current.keys().next().value as number);
   };
   const onWheel = (e: React.WheelEvent) => {
     // On regroupe les petits mouvements de molette (défilement fluide sans inonder le worker).
@@ -197,23 +300,39 @@ export default function RecorderPage() {
     wheel.current.timer = setTimeout(() => {
       send({ type: "wheel", dx: Math.round(wheel.current.dx), dy: Math.round(wheel.current.dy) });
       wheel.current = { dx: 0, dy: 0, timer: null };
-    }, 60);
-  };
-  const onDoubleClick = (e: React.MouseEvent) => {
-    if (mode === "navigate") send({ type: "dblclick", ...point(e) });
+    }, 30);
   };
   const onKey = (e: React.KeyboardEvent) => {
-    if (status !== "live" || menu) return;
-    if ((e.ctrlKey || e.metaKey) && e.key.toLowerCase() === "v") return; // laissé à onPaste
-    if (e.altKey && SHORTCUTS.includes(e.key.toLowerCase())) return; // raccourcis de l'enregistreur
+    if (status !== "live" || menu || dialog) return;
+    const k = e.key.toLowerCase();
+    if ((e.ctrlKey || e.metaKey) && k === "v") return; // laissé à onPaste
+    if (e.altKey && SHORTCUTS.includes(k)) return; // raccourcis de l'enregistreur
     e.preventDefault();
     if (["Shift", "Control", "Alt", "Meta", "CapsLock"].includes(e.key)) return;
-    const mods = [e.ctrlKey && "Control", e.altKey && "Alt", e.metaKey && "Meta"].filter(Boolean);
-    send({ type: "key", key: mods.length && e.key.length === 1 ? `${mods.join("+")}+${e.key}` : e.key });
+    if ((e.ctrlKey || e.metaKey) && k === "c") { send({ type: "copy" }); return; }
+    if (e.altKey && e.key === "ArrowLeft") { send({ type: "back" }); return; }
+    if (e.altKey && e.key === "ArrowRight") { send({ type: "forward" }); return; }
+    if (e.key === "F5" || ((e.ctrlKey || e.metaKey) && k === "r")) { send({ type: "reload" }); return; }
+    const mods = [e.ctrlKey && "Control", e.altKey && "Alt", e.metaKey && "Meta", e.shiftKey && e.key.length > 1 && "Shift"].filter(Boolean);
+    send({ type: "key", key: mods.length && (e.key.length === 1 || mods.length > 1 || !e.shiftKey) ? `${mods.join("+")}+${e.key}` : e.key });
   };
   const onPaste = (e: React.ClipboardEvent) => {
     e.preventDefault();
     send({ type: "text", text: e.clipboardData.getData("text") });
+  };
+  const go = () => {
+    editingAddress.current = false;
+    let target = address.trim();
+    if (!target) return;
+    if (!/^https?:\/\//i.test(target)) target = `https://${target}`;
+    setAddress(target);
+    send({ type: "goto", url: target });
+    screen.current?.focus();
+  };
+  const answerDialog = (accept: boolean) => {
+    send({ type: "dialog", accept, text: dialogText });
+    setDialog(null);
+    screen.current?.focus();
   };
 
   // ---- actions du menu (mode sélection)
@@ -308,77 +427,99 @@ export default function RecorderPage() {
   }), [send, status, toast]);
 
   const live = status === "live";
+  const secure = address.startsWith("https://");
 
   return (
     <EditorContext.Provider value={editorApi}>
       <div className="page-head">
         <h1>Enregistreur</h1>
-        <span className="small muted">Ouvrez le site, pointez les éléments, l'app crée les steps.</span>
+        <span className="small muted">Utilisez le site comme dans Chrome : chaque action devient un step, avec l&apos;image de l&apos;endroit cliqué.</span>
       </div>
 
-      <div className="card" style={{ marginBottom: 16 }}>
-        <div className="row">
-          <select value={flowId} onChange={(e) => setFlowId(e.target.value === "" ? "" : Number(e.target.value))}>
-            <option value="">Nouveau flow</option>
-            {flows.map((f) => <option key={f.id} value={f.id}>Ajouter à : {f.name}</option>)}
-          </select>
-          <input className="mono" style={{ flex: 1, minWidth: 260 }} placeholder="https://eu5.praxedo.com/..." value={url}
-                 onChange={(e) => setUrl(e.target.value)} onKeyDown={(e) => e.key === "Enter" && start()} />
-          <button className="primary" onClick={start} disabled={!url || status === "starting"}>
-            {status === "starting" ? "Ouverture…" : live ? "Rouvrir" : "Ouvrir"}
-          </button>
-          {live && <button onClick={stop}>Fermer</button>}
+      {!live && (
+        <div className="card rec-start" style={{ marginBottom: 16 }}>
+          <div className="row">
+            <select value={flowId} onChange={(e) => setFlowId(e.target.value === "" ? "" : Number(e.target.value))}>
+              <option value="">Nouveau flow</option>
+              {flows.map((f) => <option key={f.id} value={f.id}>Ajouter à : {f.name}</option>)}
+            </select>
+            <input className="mono" style={{ flex: 1, minWidth: 260 }} placeholder="https://eu5.praxedo.com/..." value={url}
+                   onChange={(e) => setUrl(e.target.value)} onKeyDown={(e) => e.key === "Enter" && start()} />
+            <button className="primary" onClick={start} disabled={!url || status === "starting"}>
+              {status === "starting" ? "Ouverture…" : status === "closed" ? "Rouvrir" : "Ouvrir le site"}
+            </button>
+          </div>
+          {flowId !== "" && (
+            <p className="help" style={{ marginBottom: 0 }}>
+              La session (cookies) du flow est réutilisée : si le flow s&apos;est déjà connecté, vous êtes connecté ici aussi.
+            </p>
+          )}
         </div>
-        {flowId !== "" && (
-          <p className="help" style={{ marginBottom: 0 }}>
-            La session (cookies) du flow est réutilisée : si le flow s'est déjà connecté, vous êtes connecté ici aussi.
-          </p>
-        )}
-      </div>
+      )}
 
       <div className="rec-grid">
-        <div className="stack">
-          <div className="row">
-            <div className="mode-toggle">
-              <button className={mode === "pick" ? "on" : ""} title="Alt+S" onClick={() => changeMode("pick", false)}>Sélectionner</button>
-              <button className={mode === "navigate" ? "on" : ""} title="Alt+N" onClick={() => changeMode("navigate", record)}>Naviguer</button>
+        <div className="browser">
+          <div className="browser-tabs">
+            <div className="browser-tab">
+              <span className={`tab-dot ${live ? "on" : ""}`} />
+              <span className="ellipsis">{title || (live ? address : "Nouvel onglet")}</span>
+              {live && <button className="icon ghost xs" title="Fermer la session" onClick={stop}><X size={13} /></button>}
             </div>
-            <label className="check">
-              <input type="checkbox" checked={record} onChange={(e) => changeMode("navigate", e.target.checked)} />
-              {record && <span className="rec-dot" />}Enregistrer mes actions
-            </label>
             <span className="spacer" />
-            <button className="sm" disabled={!live} onClick={() => send({ type: "back" })}>← Retour</button>
-            <button className="sm" disabled={!live} onClick={() => send({ type: "reload" })}>Rafraîchir</button>
+            {live && (
+              <button className={`rec-chip ${record && mode === "navigate" ? "on" : ""}`} title="Alt+R"
+                      onClick={() => changeMode("navigate", !record)}>
+                {record ? <><span className="rec-dot" />Enregistrement</> : <><Pause size={13} />En pause</>}
+              </button>
+            )}
           </div>
-          <div className="small muted">
-            Raccourcis : <span className="kbd">Alt</span>+<span className="kbd">S</span> sélectionner ·{" "}
-            <span className="kbd">Alt</span>+<span className="kbd">N</span> naviguer ·{" "}
-            <span className="kbd">Alt</span>+<span className="kbd">R</span> enregistrer ·{" "}
-            <span className="kbd">Alt</span>+<span className="kbd">Z</span> annuler le dernier step
+          <div className="browser-bar">
+            <button className="icon ghost" disabled={!live} title="Retour (Alt+←)" onClick={() => send({ type: "back" })}><ArrowLeft size={16} /></button>
+            <button className="icon ghost" disabled={!live} title="Suivant (Alt+→)" onClick={() => send({ type: "forward" })}><ArrowRight size={16} /></button>
+            <button className="icon ghost" disabled={!live} title="Actualiser (F5)" onClick={() => send({ type: "reload" })}><RotateCw size={15} /></button>
+            <div className="omnibox">
+              {secure && <Lock size={12} />}
+              <input value={address} disabled={!live} spellCheck={false}
+                     onFocus={(e) => { editingAddress.current = true; e.target.select(); }}
+                     onBlur={() => { editingAddress.current = false; }}
+                     onChange={(e) => setAddress(e.target.value)}
+                     onKeyDown={(e) => { if (e.key === "Enter") go(); if (e.key === "Escape") { editingAddress.current = false; screen.current?.focus(); } }} />
+            </div>
+            <button className={`icon ghost ${mode === "pick" ? "active" : ""}`} disabled={!live}
+                    title="Choisir un élément pour l'extraire, l'attendre… (Alt+S)"
+                    onClick={() => changeMode(mode === "pick" ? "navigate" : "pick", record)}>
+              <Crosshair size={16} />
+            </button>
+            {!record && live && <button className="icon ghost" title="Reprendre l'enregistrement" onClick={() => changeMode("navigate", true)}><Play size={15} /></button>}
           </div>
-          <div className="small muted mono" style={{ overflow: "hidden", textOverflow: "ellipsis", whiteSpace: "nowrap" }}>
-            {currentUrl || " "}
-          </div>
-          <p className="help" style={{ margin: 0 }}>
-            {mode === "pick"
-              ? "Sélectionner : cliquez un élément pour choisir quoi en faire (cliquer, saisir, extraire, attendre). L'action est aussi faite sur la page."
-              : record
-                ? "Enregistrement : utilisez le site normalement (clics, saisie, Entrée). Chaque action devient un step avec le délai réel. Les mots de passe deviennent une variable."
-                : "Naviguer : utilisez le site sans rien enregistrer (ex : se connecter avant de commencer)."}
-          </p>
 
           <div ref={screen} className={`rec-screen ${mode === "pick" ? "pick" : ""}`} tabIndex={0}
                onKeyDown={onKey} onPaste={onPaste}>
             {/* eslint-disable-next-line @next/next/no-img-element */}
             <img ref={img} alt="Page en direct" draggable={false} style={{ display: hasFrame ? "block" : "none" }}
-                 onMouseMove={onMove} onClick={onClick} onDoubleClick={onDoubleClick} onWheel={onWheel}
-                 onContextMenu={(e) => e.preventDefault()} />
+                 onPointerDown={onPointerDown} onPointerMove={onPointerMove} onPointerUp={onPointerUp}
+                 onWheel={onWheel} onContextMenu={(e) => e.preventDefault()} />
+            {flash && <span key={flash.n} className="click-ripple" style={{ left: flash.x, top: flash.y }} onAnimationEnd={() => setFlash(null)} />}
             {!hasFrame && (
               <div className="rec-empty">
-                {status === "starting" ? "Le worker ouvre la page…" :
-                  status === "closed" ? "Session fermée. Cliquez « Ouvrir » pour recommencer." :
-                    "Entrez l'URL du site et cliquez « Ouvrir ». La page s'affiche ici et vous l'utilisez comme d'habitude."}
+                {status === "starting" ? <><span className="spinner" />Le worker ouvre la page…</> :
+                  status === "closed" ? "Session fermée. Cliquez « Rouvrir » pour recommencer." :
+                    "Entrez l'adresse du site et cliquez « Ouvrir le site ». Vous l'utilisez ici comme dans Chrome."}
+              </div>
+            )}
+            {mode === "pick" && live && <div className="pick-banner">Choisir un élément : cliquez ce que vous voulez extraire, attendre ou survoler. <kbd>Alt</kbd>+<kbd>S</kbd> pour revenir.</div>}
+
+            {dialog && (
+              <div className="rec-dialog-back">
+                <div className="rec-dialog">
+                  <div className="small muted">Le site affiche :</div>
+                  <p>{dialog.message}</p>
+                  {dialog.kind === "prompt" && <input value={dialogText} onChange={(e) => setDialogText(e.target.value)} autoFocus />}
+                  <div className="row" style={{ justifyContent: "flex-end" }}>
+                    {dialog.kind !== "alert" && <button onClick={() => answerDialog(false)}>Annuler</button>}
+                    <button className="primary" autoFocus onClick={() => answerDialog(true)}>OK</button>
+                  </div>
+                </div>
               </div>
             )}
 
@@ -435,16 +576,37 @@ export default function RecorderPage() {
           </div>
         </div>
 
-        <aside className="card sticky">
+        <aside className="card sticky rec-side">
           <div className="row" style={{ marginBottom: 8 }}>
-            <h2 style={{ margin: 0 }}>Steps enregistrés ({steps.length})</h2>
+            <h2 style={{ margin: 0 }}>Actions ({steps.length})</h2>
             <span className="spacer" />
-            {steps.length > 0 && <button className="sm" title="Alt+Z" onClick={undo}>Annuler le dernier</button>}
-            {steps.length > 0 && <button className="sm" onClick={() => { if (confirm("Vider la liste ?")) setSteps([]); }}>Vider</button>}
+            {steps.length > 0 && <button className="sm ghost" onClick={() => setDetailed(!detailed)}>{detailed ? "Vue images" : "Modifier"}</button>}
+            {steps.length > 0 && <button className="sm ghost" title="Alt+Z" onClick={undo}>Annuler</button>}
+            {steps.length > 0 && <button className="sm ghost" onClick={() => { if (confirm("Vider la liste ?")) setSteps([]); }}>Vider</button>}
           </div>
-          <StepList steps={steps} onChange={setSteps} emptyHint={
-            <>Cliquez des éléments en mode <strong>Sélectionner</strong>, ou cochez <strong>Enregistrer mes actions</strong> et utilisez le site.</>
-          } />
+          {detailed ? (
+            <StepList steps={steps} onChange={setSteps} emptyHint={<>Aucune action pour l&apos;instant.</>} />
+          ) : steps.length === 0 ? (
+            <div className="rec-hint">
+              <strong>Utilisez le site normalement.</strong>
+              <span>Chaque clic, saisie ou choix dans une liste apparaît ici avec l&apos;image de l&apos;endroit exact. Gardez ce qui sert, supprimez le reste.</span>
+              <span className="small muted">Les mots de passe ne sont jamais enregistrés : ils deviennent une variable.</span>
+            </div>
+          ) : (
+            <ol className="action-list">
+              {steps.map((st, i) => (
+                <li key={st.id} className="action-card">
+                  <span className="action-num">{i + 1}</span>
+                  {(st.ref?.clickShot || st.ref?.shot) ? <ClickShot refInfo={st.ref} size="md" /> : <span className="click-shot md empty" />}
+                  <span className="action-text">
+                    <span>{sentence(st)}</span>
+                    {(st.delayBeforeMs ?? 0) > 0 && <span className="small muted">après {(st.delayBeforeMs! / 1000).toLocaleString("fr-FR")} s</span>}
+                  </span>
+                  <button className="icon ghost danger" title="Supprimer cette action" onClick={() => removeAt(i)}><Trash2 size={15} /></button>
+                </li>
+              ))}
+            </ol>
+          )}
           {Object.keys(variables).length > 0 && (
             <p className="help">
               Variables créées : {Object.keys(variables).map((v) => `{{${v}}}`).join(", ")}. Leur valeur se met dans le flow
@@ -455,11 +617,11 @@ export default function RecorderPage() {
             {flowId === "" ? (
               <>
                 <input value={newName} onChange={(e) => setNewName(e.target.value)} placeholder="Nom du flow" />
-                <button className="primary" disabled={!steps.length || saving} onClick={save}>Créer le flow avec ces steps</button>
+                <button className="primary" disabled={!steps.length || saving} onClick={save}>Créer le flow avec ces actions</button>
               </>
             ) : (
               <button className="primary" disabled={!steps.length || saving} onClick={save}>
-                Ajouter ces steps à « {flows.find((f) => f.id === flowId)?.name} »
+                Ajouter ces actions à « {flows.find((f) => f.id === flowId)?.name} »
               </button>
             )}
           </div>
