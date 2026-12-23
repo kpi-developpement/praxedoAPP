@@ -5,6 +5,7 @@ import asyncio
 import base64
 import secrets
 import hmac
+import time
 import logging
 from contextlib import asynccontextmanager
 from pathlib import Path
@@ -159,28 +160,56 @@ async def _start_live(page, handle: RunHandle):
 
 
 async def _download_files(req: RunRequest, emit) -> Path:
-    """Récupère auprès du backend les fichiers choisis au lancement, dans un dossier propre au run.
-    Le flow les reçoit dans une variable liste (une ligne par fichier : nom, dossier, chemin)."""
-    import httpx
-
+    """Prépare la liste des fichiers choisis au lancement (une ligne par fichier : nom, dossier, chemin).
+    Chaque fichier n'est téléchargé depuis le backend qu'au moment de son tour, puis effacé : même avec
+    40 gros fichiers, un seul est sur le disque du worker à la fois."""
     folder = config.media_dir / f"files-run-{req.runId}"
     folder.mkdir(parents=True, exist_ok=True)
     rows = []
-    async with httpx.AsyncClient(timeout=300) as client:
-        for i, f in enumerate(req.files):
-            safe = "".join(c if c.isalnum() or c in "._- " else "_" for c in f.name)[:150] or f"fichier-{i}"
-            sub = folder / f"{i:04d}"
-            sub.mkdir(exist_ok=True)
-            target = sub / safe
-            res = await client.get(f.url, headers={"X-Worker-Token": config.worker_token})
-            if res.status_code != 200:
-                await emit({"type": "log", "level": "error", "message": f"Fichier {f.name} non reçu du serveur ({res.status_code})"})
-                continue
-            target.write_bytes(res.content)
-            rows.append({"id": f.id, "nom": f.name, "dossier": f.folder, "sha256": f.sha256, "chemin": str(target.resolve())})
+    for i, f in enumerate(req.files):
+        safe = "".join(c if c.isalnum() or c in "._- " else "_" for c in f.name)[:150] or f"fichier-{i}"
+        target = folder / f"{i:04d}" / safe
+        rows.append({"id": f.id, "nom": f.name, "dossier": f.folder, "sha256": f.sha256,
+                     "chemin": str(target.resolve()), "_url": f.url})
     req.flow.variables[req.filesVariable] = rows
-    await emit({"type": "log", "level": "info", "message": f"{len(rows)} fichier(s) prêt(s) pour le run"})
+    await emit({"type": "log", "level": "info", "message": f"{len(rows)} fichier(s) choisis pour ce run"})
     return folder
+
+
+async def fetch_item_file(item: dict, emit) -> None:
+    """Télécharge (en flux, sans tout charger en mémoire) le fichier d'un tour depuis le backend."""
+    import hashlib
+
+    import httpx
+
+    url, target = item.get("_url"), Path(item["chemin"])
+    if not url or target.exists():
+        return
+    target.parent.mkdir(parents=True, exist_ok=True)
+    part = target.with_suffix(target.suffix + ".part")
+    sha = hashlib.sha256()
+    started = time.monotonic()
+    size = 0
+    async with httpx.AsyncClient(timeout=httpx.Timeout(600, connect=30)) as client:
+        async with client.stream("GET", url, headers={"X-Worker-Token": config.worker_token}) as res:
+            if res.status_code != 200:
+                raise RuntimeError(f"fichier non reçu du serveur ({res.status_code})")
+            with part.open("wb") as out:
+                async for chunk in res.aiter_bytes(1 << 20):
+                    out.write(chunk)
+                    sha.update(chunk)
+                    size += len(chunk)
+    if item.get("sha256") and item["sha256"] != "x" and sha.hexdigest() != item["sha256"]:
+        part.unlink(missing_ok=True)
+        raise RuntimeError("fichier abîmé pendant la copie depuis le serveur (empreinte différente)")
+    part.replace(target)
+    await emit({"type": "log", "level": "info",
+                "message": f"« {item.get('nom')} » prêt ({size / 1048576:.1f} Mo en {time.monotonic() - started:.1f} s)"})
+
+
+def drop_item_file(item: dict) -> None:
+    if item.get("_url"):
+        Path(item["chemin"]).unlink(missing_ok=True)
 
 
 async def _execute(req: RunRequest, handle: RunHandle):
@@ -209,7 +238,8 @@ async def _execute(req: RunRequest, handle: RunHandle):
                     video = page.video
                     await _start_live(page, handle)
                     ctx = RunContext(run_id=req.runId, flow=req.flow, driver=PlaywrightDriver(page),
-                                     emit=emit, stop_event=handle.stop, resume_event=handle.resume)
+                                     emit=emit, stop_event=handle.stop, resume_event=handle.resume,
+                                     fetch_item=lambda item: fetch_item_file(item, emit), drop_item=drop_item_file)
                     await Engine(ctx).run()
             except Exception as exc:  # noqa: BLE001 - ex: navigateur impossible à lancer
                 log.exception("Run %s: erreur", req.runId)

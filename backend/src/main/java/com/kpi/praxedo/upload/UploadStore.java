@@ -47,6 +47,21 @@ public class UploadStore {
     public record Saved(String id, String name, String folder, long size, String sha256) {
     }
 
+    /** Le lot existe (pour y ajouter les fichiers envoyés un par un). */
+    public boolean hasBatch(String batch) {
+        return batch != null && ID.matcher(batch).matches() && Files.isDirectory(root.resolve(batch));
+    }
+
+    /** Place libre là où les fichiers sont gardés. */
+    public long usableSpace() {
+        try {
+            Files.createDirectories(root);
+            return Files.getFileStore(root).getUsableSpace();
+        } catch (IOException e) {
+            return Long.MAX_VALUE;
+        }
+    }
+
     public String newBatch() throws IOException {
         cleanupOld();
         String id = UUID.randomUUID().toString();

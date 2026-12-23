@@ -1,5 +1,11 @@
 server:
   port: ${PORT:8080}
+  tomcat:
+    # un fichier par requête, mais on garde de la marge ; -1 = Tomcat lit toute la requête trop grosse
+    # pour pouvoir renvoyer une erreur lisible au lieu de couper la connexion
+    max-part-count: 200
+    max-swallow-size: -1
+    connection-timeout: 120s
 
 spring:
   application:
@@ -22,9 +28,11 @@ spring:
   servlet:
     multipart:
       # fichiers choisis au lancement (ex : tous les Excel d'un dossier)
-      max-file-size: 200MB
-      max-request-size: 2GB
+      max-file-size: ${UPLOAD_MAX_FILE_SIZE:1GB}
+      max-request-size: ${UPLOAD_MAX_FILE_SIZE:1GB}
       file-size-threshold: 1MB
+      # lu dans le contrôleur : une erreur (taille, disque) passe par le gestionnaire d'erreurs, avec CORS
+      resolve-lazily: true
 
 management:
   endpoints:

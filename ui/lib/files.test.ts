@@ -39,3 +39,13 @@ test("fichiers temporaires exclus, dernier dossier d'un chemin Windows", () => {
   assert.ok(keepFile("Rapport.XLSX", [".xlsx"]));
   assert.equal(lastSegment("C:\\Users\\Zouheir.BELHOUJI\\OneDrive - KYNTUS\\base donnée BI partagé"), "base donnée BI partagé");
 });
+
+test("par défaut, chaque sous-dossier ne donne que son dernier fichier modifié", async () => {
+  const { defaultPicks, fileKey, latestFile } = await import("./files.ts");
+  const mk = (name: string, t: number) => ({ name, path: `base/SAV/${name}`, file: { name, size: 10, lastModified: t } as unknown as File });
+  const res = groupByFolder([mk("janvier.xlsx", 100), mk("mars.xlsx", 300), mk("fevrier.xlsx", 200), mk("avril.xlsx", 250)], ["SAV"], [".xlsx"]);
+  const sav = res.groups[0];
+  assert.equal(latestFile(sav.files)?.name, "mars.xlsx");
+  assert.deepEqual(Object.keys(defaultPicks(res.groups)), ["SAV/mars.xlsx"]);
+  assert.equal(fileKey(sav.files[0]), "SAV/avril.xlsx");
+});

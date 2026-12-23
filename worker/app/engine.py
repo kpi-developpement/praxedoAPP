@@ -56,6 +56,9 @@ class RunContext:
     emit: EmitFn
     stop_event: asyncio.Event = field(default_factory=asyncio.Event)
     resume_event: asyncio.Event | None = None  # effacé = en pause
+    # Fichiers choisis au lancement : téléchargés au moment de leur tour puis effacés (voir main.fetch_item_file)
+    fetch_item: Any = None
+    drop_item: Any = None
     variables: dict[str, Any] = field(default_factory=dict)
     datasets: dict[str, list[dict]] = field(default_factory=dict)
     loop: dict[str, Any] | None = None
@@ -129,6 +132,13 @@ def judge_upload(res: dict | None) -> tuple[str, str, str, int] | None:
     return ("unknown", "Aucune réponse du site ni message après l'envoi : à vérifier sur le site", message, 0)
 
 
+def _public(value: Any) -> Any:
+    """Variables montrées dans l'app : sans les champs internes (« _url » des fichiers...)."""
+    if isinstance(value, list):
+        return [{k: v for k, v in x.items() if not str(k).startswith("_")} if isinstance(x, dict) else x for x in value]
+    return value
+
+
 class Engine:
     def __init__(self, ctx: RunContext):
         self.ctx = ctx
@@ -156,7 +166,7 @@ class Engine:
 
     async def send_data(self):
         # Les mots de passe ne quittent jamais le worker (ni dans les données du run, ni dans l'app).
-        visible = {k: v for k, v in self.ctx.variables.items() if not self.flow.is_secret(k)}
+        visible = {k: _public(v) for k, v in self.ctx.variables.items() if not self.flow.is_secret(k)}
         await self.ctx.emit({"type": "data", "datasets": self.ctx.datasets, "variables": visible,
                              "heals": self.ctx.heals, "items": self.ctx.items})
 
@@ -330,6 +340,11 @@ class Engine:
         await self.log("info", f"▶ Fichier {index + 1}/{total} : {label}" if total else f"▶ Élément {index + 1} : {label}", step)
         started = time.monotonic()
         try:
+            if ctx.fetch_item and isinstance(item, dict) and item.get("_url"):
+                try:
+                    await ctx.fetch_item(item)
+                except Exception as exc:  # noqa: BLE001
+                    raise RunFailed(f"Fichier non récupéré depuis le serveur de l'app : {exc}") from exc
             await self.exec_steps(step.steps)
             verdict = ctx.upload_verdict
             if ctx.item_check is True:
@@ -366,6 +381,8 @@ class Engine:
                 if k in item:
                     record[k] = item[k]
         ctx.items.append(record)
+        if ctx.drop_item and isinstance(item, dict):
+            ctx.drop_item(item)  # le fichier ne reste pas sur le disque du worker
         if step.resultDataset:
             ctx.datasets.setdefault(step.resultDataset, []).append({
                 "Élément": label, "Résultat": {"ok": "Réussi", "unconfirmed": "À vérifier", "failed": "Échec"}[status],

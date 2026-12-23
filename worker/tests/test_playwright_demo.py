@@ -692,3 +692,64 @@ def test_upload_waits_for_the_site_answer_without_success_message(tmp_path):
         assert any(f"« SAV / {n} »" in e["message"] and e.get("screenshot") for e in logs), n
     assert status == "failed"
     assert any(e["message"].startswith("▶ Fichier 1/6 : SAV / gros-lent.xlsx") for e in logs)
+
+
+
+def test_big_excel_files_go_to_the_site_whole(tmp_path):
+    """Fichiers de la taille réelle (Excel de 150 000 lignes x 120 colonnes ≈ 120 Mo) : le site les reçoit
+    entiers, le robot attend la fin de chaque envoi, et la mémoire n'est pas en cause (fichiers sur disque)."""
+    import json
+    import os
+    import threading
+    from pathlib import Path
+
+    from app.browser import BrowserManager
+    from app.driver import PlaywrightDriver
+
+    from .fixtures import dashboard
+
+    cert, key = dashboard.expired_certificate(tmp_path)
+    srv = uvicorn.Server(uvicorn.Config(dashboard.app, host="127.0.0.1", port=8771, log_level="warning",
+                                       ssl_certfile=cert, ssl_keyfile=key))
+    threading.Thread(target=srv.run, daemon=True).start()
+    time.sleep(1.5)
+    dashboard.received.clear()
+    dashboard.received_sizes.clear()
+
+    size = 120 * 1024 * 1024
+    (tmp_path / "Perf global").mkdir()
+    files = []
+    for n in ["gros-1.xlsx", "gros-2.xlsx"]:
+        p = tmp_path / "Perf global" / n
+        with p.open("wb") as out:
+            for _ in range(size // (8 << 20)):
+                out.write(os.urandom(8 << 20))
+        files.append({"id": n, "nom": n, "dossier": "Perf global", "sha256": "x", "chemin": str(p)})
+
+    d = json.loads((Path(__file__).parents[2] / "backend/src/main/resources/templates/mig-dashboard-zouheir.json")
+                   .read_text(encoding="utf-8"))["definition"]
+    d["startUrl"] = "https://127.0.0.1:8771/"
+    d["settings"].update({"allowInvalidCertHosts": ["127.0.0.1"], "defaultDelayMs": 80, "stepTimeoutMs": 8000,
+                          "uploadWaitMs": 240000, "recordVideo": False})
+    d["variables"].update({"identifiant": "z", "motDePasse": "pw", "messageSucces": "", "fichiers": files})
+    definition = FlowDef.model_validate(d)
+
+    async def run():
+        async def emit(_):
+            return None
+        mgr = BrowserManager()
+        try:
+            async with mgr.page(None, use_session=False, save_session=False, insecure_hosts=["127.0.0.1"]) as page:
+                ctx = RunContext(run_id=1, flow=definition, driver=PlaywrightDriver(page), emit=emit)
+                status = await Engine(ctx).run()
+        finally:
+            await mgr.close()
+        return status, ctx
+
+    started = time.monotonic()
+    status, ctx = asyncio.run(run())
+    srv.should_exit = True
+    print(f"2 fichiers de 120 Mo envoyés au site en {time.monotonic() - started:.1f} s")
+    assert status == "succeeded", [(i["nom"], i["status"], i["detail"]) for i in ctx.items]
+    assert [i["status"] for i in ctx.items] == ["ok", "ok"]
+    assert dashboard.received_sizes == {"gros-1.xlsx": size, "gros-2.xlsx": size}

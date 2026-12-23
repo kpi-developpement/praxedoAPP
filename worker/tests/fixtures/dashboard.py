@@ -14,6 +14,7 @@ from fastapi.responses import HTMLResponse, JSONResponse
 
 received: list[str] = []
 received_by: list[tuple[str, str]] = []  # (identifiant connecté, fichier)
+received_sizes: dict[str, int] = {}
 
 LOGIN = """<!doctype html><html lang="fr"><head><meta charset="utf-8"><title>MIG Dashboard</title></head><body>
 <form id="f"><input type="text" autocomplete="username" placeholder="Votre identifiant">
@@ -68,7 +69,10 @@ async def upload(file: UploadFile = File(...), x_user: str = Header(default=""))
     name = file.filename or ""
     if "lent" in name:
         await asyncio.sleep(4)
-    await file.read()
+    size = 0
+    while chunk := await file.read(1 << 20):
+        size += len(chunk)
+    received_sizes[name] = size
     received.append(name)
     received_by.append((x_user, name))
     if "erreur500" in name:

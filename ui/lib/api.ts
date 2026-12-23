@@ -125,21 +125,121 @@ export interface UploadedFile {
   previous: { runId: number; at: string; status: "ok" | "unconfirmed" | "failed" }[];
 }
 
-/** Envoie au serveur les fichiers choisis (avec leur sous-dossier) ; onProgress reçoit 0..1. */
-export function uploadFlowFiles(flowId: number, files: { file: File; folder: string }[],
-                                onProgress: (p: number) => void): Promise<{ batchId: string; files: UploadedFile[] }> {
-  return new Promise((resolve, reject) => {
+/** Envoie un seul fichier dans un lot ; renvoie le statut HTTP (0 = pas de réponse du serveur). */
+function sendOne(flowId: number, batchId: string, f: { file: File; folder: string },
+                 onBytes: (loaded: number) => void): Promise<{ status: number; body: string }> {
+  return new Promise((resolve) => {
     const form = new FormData();
-    for (const f of files) {
-      form.append("files", f.file, f.file.name);
-      form.append("folders", f.folder);
-    }
+    form.append("batchId", batchId);
+    form.append("files", f.file, f.file.name);
+    form.append("folders", f.folder);
     const xhr = new XMLHttpRequest();
     xhr.open("POST", `${apiBase()}/api/flows/${flowId}/files`);
-    xhr.upload.onprogress = (e) => e.lengthComputable && onProgress(e.loaded / e.total);
-    xhr.onload = () => (xhr.status < 300 ? resolve(JSON.parse(xhr.responseText))
-      : reject(new Error(`Envoi des fichiers refusé (${xhr.status}) ${xhr.responseText.slice(0, 200)}`)));
-    xhr.onerror = () => reject(new Error("Envoi des fichiers impossible (serveur injoignable)"));
+    xhr.timeout = 30 * 60 * 1000;
+    xhr.upload.onprogress = (e) => e.lengthComputable && onBytes(e.loaded * (f.file.size / Math.max(e.total, 1)));
+    xhr.onload = () => resolve({ status: xhr.status, body: xhr.responseText });
+    xhr.onerror = () => resolve({ status: 0, body: "" });
+    xhr.ontimeout = () => resolve({ status: 0, body: "délai dépassé" });
     xhr.send(form);
   });
+}
+
+function errorText(body: string): string {
+  try {
+    const j = JSON.parse(body);
+    return j.error || j.detail || body;
+  } catch {
+    return body.slice(0, 200);
+  }
+}
+
+/** Le serveur de l'app répond-il ? (pour dire la vraie cause d'un envoi qui n'a pas abouti) */
+async function serverAnswers(flowId: number): Promise<boolean> {
+  try {
+    const res = await fetch(`${apiBase()}/api/flows/${flowId}`, { cache: "no-store" });
+    return res.status > 0;
+  } catch {
+    return false;
+  }
+}
+
+/** Le fichier peut-il être lu sur ce PC ? (fichier OneDrive pas téléchargé, ouvert ou déplacé depuis le choix) */
+async function readable(file: File): Promise<boolean> {
+  try {
+    await file.slice(0, Math.min(file.size, 64)).arrayBuffer();
+    return true;
+  } catch {
+    return false;
+  }
+}
+
+/**
+ * Envoie au serveur les fichiers choisis (avec leur sous-dossier), UN PAR REQUÊTE, deux à la fois, avec
+ * jusqu'à 3 essais par fichier si la connexion coupe. onProgress reçoit 0..1 et le fichier en cours.
+ * En cas d'échec, le message dit ce qui a vraiment échoué (serveur, fichier illisible, taille, place).
+ */
+export async function uploadFlowFiles(flowId: number, files: { file: File; folder: string }[],
+                                      onProgress: (p: number, current?: string) => void):
+  Promise<{ batchId: string; files: UploadedFile[] }> {
+  const totalBytes = files.reduce((n, f) => n + f.file.size, 0) || 1;
+  const label = (f: { file: File; folder: string }) => `${f.folder} / ${f.file.name}`;
+
+  for (const f of files) {
+    if (!(await readable(f.file))) {
+      throw new Error(`Le fichier « ${label(f)} » ne peut pas être lu sur ce PC. S'il est dans OneDrive, faites `
+        + `clic droit > « Toujours conserver sur cet appareil », ou fermez-le dans Excel, puis rechoisissez le dossier.`);
+    }
+  }
+
+  let batchId: string;
+  try {
+    batchId = (await request<{ batchId: string }>(`/api/flows/${flowId}/files/batch`, {
+      method: "POST", body: JSON.stringify({ totalBytes, count: files.length }),
+    })).batchId;
+  } catch (e) {
+    if (e instanceof TypeError) {
+      throw new Error(`Le serveur de l'app (${apiBase()}) ne répond pas depuis ce PC. S'il vient d'être mis à jour, `
+        + `attendez une minute et réessayez ; sinon vérifiez que le port est ouvert.`);
+    }
+    throw e;
+  }
+
+  const loaded = new Array(files.length).fill(0);
+  const results: UploadedFile[] = new Array(files.length);
+  const report = (current?: string) => onProgress(loaded.reduce((a, b) => a + b, 0) / totalBytes, current);
+  let next = 0;
+  let failure: Error | null = null;
+
+  const worker = async () => {
+    while (!failure && next < files.length) {
+      const i = next++;
+      const f = files[i];
+      let last = { status: 0, body: "" };
+      for (let attempt = 1; attempt <= 3 && !failure; attempt++) {
+        loaded[i] = 0;
+        report(label(f));
+        last = await sendOne(flowId, batchId, f, (b) => { loaded[i] = b; report(label(f)); });
+        if (last.status >= 200 && last.status < 300) break;
+        if (last.status >= 400 && last.status < 500) break; // refus clair : inutile de réessayer
+        await new Promise((r) => setTimeout(r, 1500 * attempt));
+      }
+      if (last.status >= 200 && last.status < 300) {
+        results[i] = JSON.parse(last.body).files[0];
+        loaded[i] = f.file.size;
+        report();
+        continue;
+      }
+      if (last.status === 0) {
+        failure = new Error(await serverAnswers(flowId)
+          ? `La connexion a été coupée pendant l'envoi de « ${label(f)} » (3 essais). Vérifiez le réseau du PC et réessayez.`
+          : `Le serveur de l'app (${apiBase()}) a cessé de répondre pendant l'envoi de « ${label(f)} ». `
+            + `Il redémarre peut-être : attendez une minute et réessayez.`);
+      } else {
+        failure = new Error(`« ${label(f)} » refusé par le serveur (${last.status}) : ${errorText(last.body)}`);
+      }
+    }
+  };
+  await Promise.all([worker(), worker()]);
+  if (failure) throw failure;
+  return { batchId, files: results };
 }

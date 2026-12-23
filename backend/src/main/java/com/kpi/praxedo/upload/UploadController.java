@@ -47,12 +47,37 @@ public class UploadController {
         this.runService = runService;
     }
 
-    /** files[] et paths[] (dossier de chaque fichier, dans le même ordre). */
+    /** Marge gardée libre sur le disque du serveur (vidéos, base de données). */
+    private static final long DISK_MARGIN = 1024L * 1024 * 1024;
+
+    /** Nouveau lot vide : l'app y envoie ensuite les fichiers un par un (un gros dossier ne passe pas en une requête). */
+    @PostMapping("/api/flows/{flowId}/files/batch")
+    public Map<String, Object> newBatch(@PathVariable Long flowId, @RequestBody(required = false) JsonNode body) throws IOException {
+        long total = body == null ? 0 : body.path("totalBytes").asLong(0);
+        long free = store.usableSpace();
+        if (total > 0 && free - DISK_MARGIN < total) {
+            throw new IllegalStateException(String.format(
+                    "Pas assez de place sur le serveur : %d Mo à envoyer, %d Mo libres. Choisissez moins de fichiers "
+                            + "ou libérez de la place sur le serveur.", total >> 20, Math.max(0, free - DISK_MARGIN) >> 20));
+        }
+        return Map.of("batchId", store.newBatch(), "freeBytes", free);
+    }
+
+    /** files[] et folders[] (dossier de chaque fichier, dans le même ordre). Avec batchId : ajoutés à ce lot. */
     @PostMapping(value = "/api/flows/{flowId}/files", consumes = MediaType.MULTIPART_FORM_DATA_VALUE)
     public Map<String, Object> upload(@PathVariable Long flowId,
                                       @RequestParam("files") List<MultipartFile> files,
-                                      @RequestParam(value = "folders", required = false) List<String> folders) throws IOException {
-        String batch = store.newBatch();
+                                      @RequestParam(value = "folders", required = false) List<String> folders,
+                                      @RequestParam(value = "batchId", required = false) String batchId) throws IOException {
+        long size = files.stream().mapToLong(MultipartFile::getSize).sum();
+        if (store.usableSpace() - DISK_MARGIN < size) {
+            throw new IllegalStateException("Pas assez de place sur le serveur pour garder ce fichier ("
+                    + (size >> 20) + " Mo) : libérez de la place sur le serveur.");
+        }
+        String batch = batchId != null && !batchId.isBlank() ? batchId : store.newBatch();
+        if (!store.hasBatch(batch)) {
+            throw new IllegalArgumentException("Lot de fichiers inconnu ou expiré : recommencez « Préparer ».");
+        }
         Map<String, List<Map<String, Object>>> history = history(flowId);
         List<Map<String, Object>> out = new ArrayList<>();
         for (int i = 0; i < files.size(); i++) {

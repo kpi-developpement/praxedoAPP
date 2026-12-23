@@ -62,6 +62,32 @@ class UploadTest {
     @Autowired com.kpi.praxedo.flow.TemplateSeeder seeder;
 
     @Test
+    void filesAreSentOneByOneIntoTheSameBatchAndAFullDiskIsSaidClearly() throws Exception {
+        Long flowId = template().getId();
+        String batch = mapper.readTree(mvc.perform(post("/api/flows/" + flowId + "/files/batch")
+                        .contentType(MediaType.APPLICATION_JSON).content("{\"totalBytes\":1000}"))
+                .andExpect(status().isOk()).andReturn().getResponse().getContentAsString()).get("batchId").asText();
+        for (String n : List.of("un.xlsx", "deux.xlsx")) {
+            MockMultipartFile f = new MockMultipartFile("files", n, "application/octet-stream", ("PK " + n).getBytes());
+            mvc.perform(multipart("/api/flows/" + flowId + "/files").file(f).param("folders", "SAV").param("batchId", batch))
+                    .andExpect(status().isOk());
+        }
+        try (var list = Files.list(Path.of(props.dataDir(), "uploads", batch))) {
+            assertThat(list.filter(p -> p.toString().endsWith(".bin")).count()).isEqualTo(2);
+        }
+        // lot inconnu : refus clair, rien n'est gardé
+        MockMultipartFile f = new MockMultipartFile("files", "x.xlsx", "application/octet-stream", "PK".getBytes());
+        String err = mvc.perform(multipart("/api/flows/" + flowId + "/files").file(f).param("batchId", "00000000-0000-0000-0000-000000000000"))
+                .andExpect(status().isBadRequest()).andReturn().getResponse().getContentAsString();
+        assertThat(err).contains("Préparer");
+        // plus de place sur le disque que ce qu'on veut envoyer : dit avant d'envoyer quoi que ce soit
+        String full = mvc.perform(post("/api/flows/" + flowId + "/files/batch")
+                        .contentType(MediaType.APPLICATION_JSON).content("{\"totalBytes\":" + Long.MAX_VALUE / 2 + "}"))
+                .andExpect(status().isConflict()).andReturn().getResponse().getContentAsString();
+        assertThat(full).contains("Pas assez de place");
+    }
+
+    @Test
     void anOlderCopyOfTheTemplateGetsTheNewFieldsWithoutLosingWhatTheUserChanged() throws Exception {
         // flow créé par la version d'avant : pas de noms de champs, identifiant déjà rempli, un réglage changé
         com.fasterxml.jackson.databind.node.ObjectNode old = (com.fasterxml.jackson.databind.node.ObjectNode) mapper.readTree("""

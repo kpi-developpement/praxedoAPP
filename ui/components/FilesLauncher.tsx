@@ -7,7 +7,7 @@ import LaunchVariables, { launchFields, launchReady, mergedVariables, type Launc
 import { rememberedFolders, rememberFolders } from "@/lib/myRuns";
 
 import { api, uploadFlowFiles, type UploadedFile } from "@/lib/api";
-import { groupByFolder, lastSegment, type FolderGroup } from "@/lib/files";
+import { defaultPicks, fileKey, formatSize, groupByFolder, lastSegment, latestFile, type FolderGroup } from "@/lib/files";
 import { previewTemplate } from "@/lib/steps";
 import type { Flow, Run } from "@/lib/types";
 
@@ -36,6 +36,10 @@ export default function FilesLauncher({ flow, onClose, onStarted, onFlowSaved, r
   const [root, setRoot] = useState("");
   const [groups, setGroups] = useState<FolderGroup[]>([]);
   const [checked, setChecked] = useState<Record<string, boolean>>({});
+  // Fichiers pris dans chaque sous-dossier : par défaut le dernier modifié ; « Voir les fichiers » pour changer.
+  const [picks, setPicks] = useState<Record<string, boolean>>({});
+  const [opened, setOpened] = useState<Record<string, boolean>>({});
+  const [current, setCurrent] = useState("");
   const [progress, setProgress] = useState<number | null>(null);
   const [uploaded, setUploaded] = useState<{ batchId: string; files: UploadedFile[] } | null>(null);
   const [keep, setKeep] = useState<Record<string, boolean>>({});
@@ -53,6 +57,8 @@ export default function FilesLauncher({ flow, onClose, onStarted, onFlowSaved, r
     const res = groupByFolder(files, input.folders ?? [], extensions);
     setRoot(res.root);
     setGroups(res.groups);
+    setPicks(defaultPicks(res.groups));
+    setOpened({});
     // Sur ce PC, on reprend les sous-dossiers choisis la dernière fois.
     const saved = rememberedFolders(flow.id);
     setChecked(Object.fromEntries(res.groups.map((g) => [g.name, !g.missing && (saved && g.name in saved ? saved[g.name] : !!g.wanted)])));
@@ -60,7 +66,9 @@ export default function FilesLauncher({ flow, onClose, onStarted, onFlowSaved, r
     setError("");
   };
 
-  const chosen = useMemo(() => groups.filter((g) => checked[g.name] && !g.missing).flatMap((g) => g.files), [groups, checked]);
+  const chosen = useMemo(() => groups.filter((g) => checked[g.name] && !g.missing)
+    .flatMap((g) => g.files.filter((f) => picks[fileKey(f)])), [groups, checked, picks]);
+  const chosenBytes = chosen.reduce((n, f) => n + f.file.size, 0);
   const expectedRoot = lastSegment(rootHint);
   const wrongRoot = root && expectedRoot && root !== expectedRoot;
 
@@ -68,7 +76,8 @@ export default function FilesLauncher({ flow, onClose, onStarted, onFlowSaved, r
     setError("");
     setProgress(0);
     try {
-      const res = await uploadFlowFiles(flow.id, chosen.map((c) => ({ file: c.file, folder: c.folder })), setProgress);
+      const res = await uploadFlowFiles(flow.id, chosen.map((c) => ({ file: c.file, folder: c.folder })),
+        (p, cur) => { setProgress(p); if (cur) setCurrent(cur); });
       setUploaded(res);
       // Déjà envoyé avec succès par un run précédent : décoché, pour ne pas l'injecter deux fois sans le voir.
       let retry: Set<string> | null = null;
@@ -160,23 +169,62 @@ export default function FilesLauncher({ flow, onClose, onStarted, onFlowSaved, r
                 <div className="stack" style={{ gap: 6, flex: 1 }}>
                   <strong>Sous-dossiers à prendre</strong>
                   <div className="folder-list">
-                    {groups.map((g) => (
-                      <label key={g.name} className={`folder-row ${g.missing ? "missing" : ""} ${!g.wanted ? "other" : ""}`}>
-                        <input type="checkbox" disabled={g.missing} checked={!!checked[g.name]}
-                               onChange={(e) => setChecked((c) => ({ ...c, [g.name]: e.target.checked }))} />
-                        <span className="folder-name">{g.name}</span>
-                        {g.missing
-                          ? <span className="files-warn"><AlertTriangle size={13} /> introuvable dans ce dossier</span>
-                          : <span className="small muted">{g.files.length} fichier(s){g.wanted && g.wanted !== g.name ? ` · « ${g.wanted} »` : ""}</span>}
-                      </label>
-                    ))}
+                    {groups.map((g) => {
+                      const taken = g.files.filter((f) => picks[fileKey(f)]);
+                      const latest = latestFile(g.files);
+                      return (
+                        <div key={g.name} className="folder-block">
+                          <div className={`folder-row ${g.missing ? "missing" : ""} ${!g.wanted ? "other" : ""}`}>
+                            <input type="checkbox" disabled={g.missing} checked={!!checked[g.name]}
+                                   onChange={(e) => setChecked((c) => ({ ...c, [g.name]: e.target.checked }))} />
+                            <span className="folder-name">{g.name}</span>
+                            {g.missing
+                              ? <span className="files-warn"><AlertTriangle size={13} /> introuvable dans ce dossier</span>
+                              : (
+                                <span className="small muted ellipsis folder-pick">
+                                  {taken.length === 1 && taken[0] === latest
+                                    ? <>dernier modifié : <strong>{taken[0].name}</strong></>
+                                    : taken.length === 0 ? "aucun fichier choisi" : `${taken.length} fichier(s) choisi(s)`}
+                                  {g.wanted && g.wanted !== g.name ? ` · « ${g.wanted} »` : ""}
+                                </span>
+                              )}
+                            {!g.missing && g.files.length > 0 && (
+                              <button type="button" className="sm ghost" onClick={() => setOpened((o) => ({ ...o, [g.name]: !o[g.name] }))}>
+                                {opened[g.name] ? "Masquer" : `Voir les fichiers (${g.files.length})`}
+                              </button>
+                            )}
+                          </div>
+                          {opened[g.name] && (
+                            <ul className="folder-files">
+                              {[...g.files].sort((a, b) => b.file.lastModified - a.file.lastModified).map((f) => (
+                                <li key={fileKey(f)}>
+                                  <label className="check small">
+                                    <input type="checkbox" checked={!!picks[fileKey(f)]}
+                                           onChange={(e) => {
+                                             setPicks((p) => ({ ...p, [fileKey(f)]: e.target.checked }));
+                                             if (e.target.checked) setChecked((c) => ({ ...c, [g.name]: true }));
+                                           }} />
+                                    <span className="ellipsis">{f.folder !== g.name ? `${f.folder.slice(g.name.length + 1)}/` : ""}{f.name}</span>
+                                  </label>
+                                  <span className="small muted">{new Date(f.file.lastModified).toLocaleString("fr-FR", { dateStyle: "short", timeStyle: "short" })}</span>
+                                  <span className="small muted">{formatSize(f.file.size)}</span>
+                                  {f === latest && <span className="badge tpl-badge">le plus récent</span>}
+                                </li>
+                              ))}
+                            </ul>
+                          )}
+                        </div>
+                      );
+                    })}
                   </div>
                   <div className="row">
                     <button className="primary" disabled={!chosen.length || progress !== null} onClick={prepare}>
                       <Upload size={15} /> {progress !== null ? `Envoi au serveur… ${Math.round(progress * 100)} %` : `Préparer ${chosen.length} fichier(s)`}
                     </button>
+                    {progress === null && chosen.length > 0 && <span className="small muted">{formatSize(chosenBytes)} au total</span>}
                     {progress !== null && <span className="prep-bar"><span style={{ width: `${progress * 100}%` }} /></span>}
                   </div>
+                  {progress !== null && current && <span className="small muted ellipsis">En cours : {current}</span>}
                 </div>
               </div>
             )}

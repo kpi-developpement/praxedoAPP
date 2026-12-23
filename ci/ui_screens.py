@@ -71,17 +71,30 @@ async def main():
         if tpl:
             await shot("11-flow-zouheir", f"/flows/{tpl['id']}")
             base = Path(tempfile.mkdtemp()) / "base donnée BI partagé"
-            for folder, names in {"Perf global": ["perf janvier.xlsx", "perf février.xlsx"], "SAV": ["sav.xlsx", "~$sav.xlsx"],
+            import os as _os
+            import time as _time
+            for folder, names in {"Perf global": ["perf janvier.xlsx", "perf février.xlsx"],
+                                  "SAV": ["sav semaine 1.xlsx", "sav semaine 3.xlsx", "sav semaine 2.xlsx", "sav semaine 4.xlsx", "~$sav.xlsx"],
                                   "Delai REE & Audit": ["délai.xlsx"], "Archives": ["vieux.xlsx"]}.items():
                 (base / folder).mkdir(parents=True)
-                for n in names:
+                for i, n in enumerate(names):
                     (base / folder / n).write_bytes(b"PK test")
+                    # dates de modification différentes : « semaine 4 » est le dernier modifié
+                    t = _time.time() - 86400 * (10 - (int(n.split()[-1][0]) if n[-6].isdigit() else i))
+                    _os.utime(base / folder / n, (t, t))
             await page.goto(UI + f"/flows/{tpl['id']}?launch=1", wait_until="networkidle")
             await asyncio.sleep(1.5)
             await page.screenshot(path=str(OUT / "12-lancer-dossier.png"))
             await page.locator('.files-modal input[type="file"]').set_input_files(str(base))
             await asyncio.sleep(1)
             await page.screenshot(path=str(OUT / "13-lancer-sous-dossiers.png"), full_page=True)
+            # Par défaut : le dernier fichier modifié de chaque sous-dossier (Perf global, SAV, Délai) = 3 fichiers
+            assert await page.locator("text=Préparer 3 fichier(s)").count() == 1, "choix par défaut inattendu"
+            await page.click("text=Voir les fichiers (4)")
+            await page.locator(".folder-files label", has_text="sav semaine 2.xlsx").locator("input").check()
+            await asyncio.sleep(0.4)
+            assert await page.locator("text=Préparer 4 fichier(s)").count() == 1, "ajout d'un fichier non compté"
+            await page.screenshot(path=str(OUT / "13b-voir-les-fichiers.png"), full_page=True)
             await page.click("text=Préparer")
             await page.wait_for_selector("text=dans cet ordre", timeout=30_000)
             await asyncio.sleep(0.5)

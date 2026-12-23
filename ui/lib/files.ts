@@ -7,6 +7,30 @@ export interface PickedFile {
   name: string;
 }
 
+/** Clé d'un fichier dans le dossier choisi (sous-dossier + nom). */
+export const fileKey = (f: PickedFile) => `${f.folder}/${f.name}`;
+
+/** Le fichier modifié le plus récemment d'un sous-dossier (celui pris par défaut). */
+export function latestFile(files: PickedFile[]): PickedFile | undefined {
+  return files.reduce<PickedFile | undefined>((best, f) => (!best || f.file.lastModified > best.file.lastModified ? f : best), undefined);
+}
+
+/** Choix par défaut : pour chaque sous-dossier, seulement son dernier fichier modifié. */
+export function defaultPicks(groups: FolderGroup[]): Record<string, boolean> {
+  const out: Record<string, boolean> = {};
+  for (const g of groups) {
+    const last = latestFile(g.files);
+    if (last) out[fileKey(last)] = true;
+  }
+  return out;
+}
+
+export function formatSize(bytes: number): string {
+  if (bytes < 1024 * 1024) return `${Math.max(1, Math.round(bytes / 1024))} Ko`;
+  if (bytes < 1024 * 1024 * 1024) return `${(bytes / 1048576).toFixed(bytes < 10 * 1048576 ? 1 : 0)} Mo`;
+  return `${(bytes / 1073741824).toFixed(1)} Go`;
+}
+
 export interface FolderGroup {
   /** Nom réel du sous-dossier trouvé (ou nom attendu s'il manque). */
   name: string;

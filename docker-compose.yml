@@ -45,6 +45,8 @@ services:
       APP_SECRET_KEY: ${APP_SECRET_KEY:-}
       VIDEO_KEEP: ${VIDEO_KEEP:-40}
       VIDEO_MAX_MB: ${VIDEO_MAX_MB:-2000}
+      # Taille max d'UN fichier choisi au lancement (les fichiers partent un par un)
+      UPLOAD_MAX_FILE_SIZE: ${UPLOAD_MAX_FILE_SIZE:-1GB}
       DB_URL: jdbc:postgresql://db:5432/${POSTGRES_DB:-praxedo}
       DB_USER: ${POSTGRES_USER:-praxedo}
       DB_PASSWORD: ${POSTGRES_PASSWORD:-praxedo}

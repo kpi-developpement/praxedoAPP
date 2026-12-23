@@ -34,7 +34,7 @@ jobs:
           playwright install --with-deps chromium
       - name: Tests (dont le flow de démo de bout en bout dans un vrai Chromium)
         working-directory: worker
-        run: python -m pytest -v
+        run: python -m pytest -v -s
 
   ui:
     runs-on: ubuntu-latest
