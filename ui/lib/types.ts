@@ -103,6 +103,8 @@ export interface FlowSettings {
 
 export interface FlowDefinition {
   startUrl?: string;
+  /** Noms des variables secrètes (mots de passe) en plus de celles reconnues à leur nom. */
+  secrets?: string[];
   steps: Step[];
   errorRules?: ErrorRule[];
   variables?: Record<string, string>;

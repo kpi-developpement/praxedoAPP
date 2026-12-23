@@ -61,19 +61,28 @@ public class RunService {
     }
 
     /** Crée le run puis demande au worker de l'exécuter. Les variables passées écrasent celles du flow. */
+    @org.springframework.beans.factory.annotation.Autowired
+    private com.kpi.praxedo.secret.FlowSecrets secrets;
+
     public Run start(Long flowId, JsonNode overrideVariables) {
         Flow flow = flows.get(flowId);
         ObjectNode definition = flow.getDefinition().deepCopy();
         ObjectNode vars = definition.has("variables") && definition.get("variables").isObject()
                 ? (ObjectNode) definition.get("variables") : definition.putObject("variables");
         if (overrideVariables != null && overrideVariables.isObject()) {
-            vars.setAll((ObjectNode) overrideVariables);
+            overrideVariables.fields().forEachRemaining(e -> {
+                // « •••••••• » = mot de passe masqué d'un run précédent : on garde celui du flow
+                if (!(e.getValue().isTextual() && com.kpi.praxedo.secret.FlowSecrets.MASK.equals(e.getValue().asText()))) {
+                    vars.set(e.getKey(), e.getValue());
+                }
+            });
         }
 
         Run run = new Run();
         run.setFlowId(flow.getId());
         run.setFlowName(flow.getName());
-        run.setVariables(vars);
+        run.setVariables(secrets.masked(vars, definition));
+        secrets.reveal(vars); // en clair seulement dans la demande envoyée au worker
         run.setLiveKey(java.util.UUID.randomUUID().toString().replace("-", ""));
         run = runs.save(run);
 

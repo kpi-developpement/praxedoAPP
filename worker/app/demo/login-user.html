@@ -1,0 +1,26 @@
+<!doctype html>
+<html lang="fr">
+<head><meta charset="utf-8"><title>Connexion (étape 1) - Démo interventions</title><link rel="stylesheet" href="style.css"></head>
+<body>
+<header><strong>Démo Interventions</strong></header>
+<main>
+  <h1>Connexion</h1>
+  <!-- Connexion en deux pages, comme beaucoup de sites : identifiant d'abord (champ déjà actif), puis mot de passe. -->
+  <form id="step1" action="login-pass.html">
+    <label for="identifier">Nom d'utilisateur</label>
+    <input id="identifier" name="identifier" autocomplete="username" autofocus>
+    <label><input type="checkbox" name="remember"> Rester connecté(e)</label>
+    <div><input class="button button-primary" type="submit" value="Suivant"></div>
+  </form>
+</main>
+<script>
+  document.getElementById("step1").addEventListener("submit", (e) => {
+    e.preventDefault();
+    const user = document.getElementById("identifier").value.trim();
+    if (!user) return;
+    sessionStorage.setItem("demo_user", user);
+    location.href = "login-pass.html" + location.search;
+  });
+</script>
+</body>
+</html>

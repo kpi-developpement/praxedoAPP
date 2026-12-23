@@ -1,5 +1,6 @@
 "use client";
 
+import { MousePointerClick, Plus } from "lucide-react";
 import { useState, type ReactNode } from "react";
 
 import { GROUP_COLORS, SPEC_BY_TYPE, cloneStep, moveItem, sentence, type FieldSpec } from "@/lib/steps";
@@ -18,10 +19,12 @@ interface ListProps {
   nested?: boolean;
   /** Message affiché quand la liste (principale) est vide. */
   emptyHint?: ReactNode;
+  /** Ouvrir le navigateur à cet endroit du flow (liste principale seulement). */
+  onBrowserAt?: (index: number, kind: "after" | "replace") => void;
 }
 
 /** Liste de steps éditable (récursive pour les boucles et les conditions). */
-export default function StepList({ steps, onChange, prefix = "", nested = false, emptyHint }: ListProps) {
+export default function StepList({ steps, onChange, prefix = "", nested = false, emptyHint, onBrowserAt }: ListProps) {
   const replace = (i: number, step: Step) => onChange(steps.map((s, j) => (j === i ? step : s)));
   return (
     <div className={`step-list ${nested ? "nested" : ""}`}>
@@ -36,6 +39,7 @@ export default function StepList({ steps, onChange, prefix = "", nested = false,
           onChange={(s) => replace(i, s)}
           onDelete={() => onChange(steps.filter((_, j) => j !== i))}
           onDuplicate={() => onChange([...steps.slice(0, i + 1), cloneStep(step), ...steps.slice(i + 1)])}
+          onBrowser={onBrowserAt ? (kind) => onBrowserAt(i, kind) : undefined}
           onMove={(d) => onChange(moveItem(steps, i, d))}
         />
       ))}
@@ -53,9 +57,10 @@ interface CardProps {
   onDelete: () => void;
   onDuplicate: () => void;
   onMove: (delta: number) => void;
+  onBrowser?: (kind: "after" | "replace") => void;
 }
 
-function StepCard({ step, number, onChange, onDelete, onDuplicate, onMove }: CardProps) {
+function StepCard({ step, number, onChange, onDelete, onDuplicate, onMove, onBrowser }: CardProps) {
   const [open, setOpen] = useState(false);
   const spec = SPEC_BY_TYPE[step.type];
   const set = (patch: Partial<Step>) => onChange({ ...step, ...patch });
@@ -79,6 +84,14 @@ function StepCard({ step, number, onChange, onDelete, onDuplicate, onMove }: Car
         {(step.retries ?? 0) > 0 && <span className="badge">×{step.retries}</span>}
         {step.onError && step.onError !== "inherit" && <span className="badge warn">si erreur: {step.onError}</span>}
         <span className="step-actions" onClick={stop}>
+          {onBrowser && (
+            <>
+              <button className="icon ghost browser-btn" title="Refaire ce step dans le navigateur (il s'ouvre sur la bonne page)"
+                      onClick={() => onBrowser("replace")}><MousePointerClick size={14} /></button>
+              <button className="icon ghost browser-btn" title="Ajouter un step après celui-ci, dans le navigateur (il s'ouvre sur la bonne page)"
+                      onClick={() => onBrowser("after")}><Plus size={14} /></button>
+            </>
+          )}
           <button className="icon ghost" title="Monter" onClick={() => onMove(-1)}>↑</button>
           <button className="icon ghost" title="Descendre" onClick={() => onMove(1)}>↓</button>
           <button className="icon ghost" title="Dupliquer" onClick={onDuplicate}>⧉</button>

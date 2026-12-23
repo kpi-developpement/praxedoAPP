@@ -1,7 +1,7 @@
 "use client";
 
 import Link from "next/link";
-import { useParams } from "next/navigation";
+import { useParams, useRouter } from "next/navigation";
 import { useCallback, useEffect, useMemo, useState } from "react";
 
 import { EditorContext } from "@/components/EditorContext";
@@ -14,6 +14,7 @@ import StepList from "@/components/StepList";
 import { useToast } from "@/components/useToast";
 import { api, flowRecordingUrl } from "@/lib/api";
 import { RUN_STATUS_LABEL } from "@/lib/labels";
+import { cleanUrl, isSecretName } from "@/lib/secrets";
 import { countSteps, previewTemplate } from "@/lib/steps";
 import type { Flow, FlowDefinition, Run } from "@/lib/types";
 
@@ -28,6 +29,7 @@ const normalize = (d: Partial<FlowDefinition>): FlowDefinition => ({
 type Tab = "steps" | "rules" | "variables" | "settings" | "json" | "runs";
 
 export default function FlowEditorPage() {
+  const router = useRouter();
   const { id } = useParams<{ id: string }>();
   const flowId = Number(id);
   const toast = useToast();
@@ -120,6 +122,12 @@ export default function FlowEditorPage() {
   if (!flow) return <div className="empty">Chargement…</div>;
   const def = flow.definition;
   const vars = def.variables ?? {};
+  /** Ouvre l'enregistreur à cet endroit du flow (il rejoue les steps d'avant). Les changements non enregistrés sont gardés d'abord. */
+  const openBrowserAt = async (index: number, kind: "after" | "replace") => {
+    if (dirty && !(await save())) return;
+    router.push(`/recorder?flowId=${flow.id}&${kind}=${index}`);
+  };
+
   const scanUrl = previewTemplate(def.startUrl ?? "", vars as Record<string, string>);
 
   return (
@@ -130,7 +138,9 @@ export default function FlowEditorPage() {
                style={{ fontSize: 18, fontWeight: 600, width: 380 }} />
         {dirty && <span className="badge warn">modifié</span>}
         <span className="grow" />
-        <Link className="btn" href={`/recorder?flowId=${flow.id}`}>Enregistrer des steps</Link>
+        <button onClick={() => openBrowserAt(def.steps.length - 1, "after")}>
+          {def.steps.length ? "Continuer dans le navigateur" : "Enregistrer des steps"}
+        </button>
         <button onClick={validate}>Vérifier</button>
         <button onClick={save} disabled={!dirty || busy}>Enregistrer</button>
         <button className="primary"
@@ -143,7 +153,7 @@ export default function FlowEditorPage() {
         <div className="card" style={{ marginBottom: 16 }}>
           <h2>Variables pour ce run</h2>
           <p className="help">Les valeurs changées ici ne servent que pour ce run.</p>
-          <KeyValueEditor value={runVars} onChange={setRunVars} />
+          <KeyValueEditor value={runVars} onChange={setRunVars} secret={(n) => isSecretName(n, def.secrets)} />
           <div className="row end" style={{ marginTop: 12 }}>
             <button onClick={() => setRunVars(null)}>Annuler</button>
             <button className="primary" onClick={() => run(runVars)}>Lancer le run</button>
@@ -156,7 +166,8 @@ export default function FlowEditorPage() {
           <div className="fields" style={{ marginBottom: 16 }}>
             <label className="field wide"><span>Page de départ (optionnel, accepte les {"{{variables}}"})</span>
               <input className="mono" placeholder="https://app.exemple.com/login" value={def.startUrl ?? ""}
-                     onChange={(e) => setDef({ startUrl: e.target.value })} />
+                     onChange={(e) => setDef({ startUrl: e.target.value })}
+                     onBlur={(e) => { const c = cleanUrl(e.target.value); if (c !== e.target.value) setDef({ startUrl: c }); }} />
             </label>
             <label className="field wide"><span>Description</span>
               <input value={flow.description ?? ""} onChange={(e) => setFlow({ ...flow, description: e.target.value })} />
@@ -186,7 +197,7 @@ export default function FlowEditorPage() {
             </details>
           )}
           {tab === "steps" && (
-            <StepList steps={def.steps} onChange={(steps) => setDef({ steps })} emptyHint={
+            <StepList steps={def.steps} onChange={(steps) => setDef({ steps })} onBrowserAt={openBrowserAt} emptyHint={
               <div className="stack" style={{ alignItems: "center" }}>
                 <span>Ce flow n'a pas encore de step.</span>
                 <span className="small">Le plus simple : ouvrez le site dans l'enregistreur et faites vos actions.</span>
@@ -202,7 +213,8 @@ export default function FlowEditorPage() {
                 Utilisables partout avec {"{{nom}}"}. Aussi disponibles : {"{{loop.number}}"}, {"{{loop.selector}}"},
                 {" {{item.Colonne}}"}, {"{{datasets.nom|count}}"}, {"{{run.id}}"}.
               </p>
-              <KeyValueEditor value={vars as Record<string, string>} onChange={(variables) => setDef({ variables })} />
+              <KeyValueEditor value={vars as Record<string, string>} onChange={(variables) => setDef({ variables })}
+                              secret={(n) => isSecretName(n, def.secrets)} />
             </div>
           )}
           {tab === "settings" && <SettingsEditor value={def.settings ?? {}} onChange={(settings) => setDef({ settings })} />}

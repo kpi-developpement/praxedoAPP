@@ -1,9 +1,10 @@
 """Format d'un flow (source de vérité pour l'exécution)."""
 from __future__ import annotations
 
+import re
 from typing import Any, Literal
 
-from pydantic import BaseModel, ConfigDict, Field
+from pydantic import BaseModel, ConfigDict, Field, field_validator
 
 StepType = Literal[
     "navigate", "click", "type", "select", "press", "hover", "scroll",
@@ -108,14 +109,35 @@ class FlowSettings(BaseModel):
     viewportHeight: int = 768
 
 
+def clean_url(value: Any) -> Any:
+    """« https://site/page Titre de la page » (titre collé avec l'adresse) -> « https://site/page »."""
+    if isinstance(value, str):
+        value = value.strip()
+        if value[:4].lower() == "http" and " " in value:
+            value = value.split()[0]
+    return value
+
+
+SECRET_NAME = re.compile(r"(pass|pwd|mdp|motdepasse|secret|token|apikey|api_key)", re.I)
+
+
 class FlowDef(BaseModel):
     model_config = ConfigDict(extra="ignore")
 
     startUrl: str | None = None
+    secrets: list[str] = Field(default_factory=list)   # variables à ne jamais montrer (mots de passe...)
     steps: list[Step] = Field(default_factory=list)
     errorRules: list[ErrorRule] = Field(default_factory=list)
     variables: dict[str, Any] = Field(default_factory=dict)
     settings: FlowSettings = Field(default_factory=FlowSettings)
+
+    @field_validator("startUrl", mode="before")
+    @classmethod
+    def _clean_start(cls, v):
+        return clean_url(v)
+
+    def is_secret(self, name: str) -> bool:
+        return name in self.secrets or bool(SECRET_NAME.search(name))
 
 
 class RunRequest(BaseModel):
@@ -146,6 +168,14 @@ class RecorderRequest(BaseModel):
     url: str
     sessionKey: str | None = None
     backendUrl: str | None = None   # pour envoyer la vidéo de l'enregistrement au backend
+    # Ajouter un step au milieu d'un flow : les steps d'avant sont rejoués dans le navigateur de l'enregistreur,
+    # puis l'utilisateur a la main, sur la bonne page.
+    replay: FlowDef | None = None
+
+    @field_validator("url", mode="before")
+    @classmethod
+    def _clean(cls, v):
+        return clean_url(v)
 
 
 class HtmlSelectorRequest(BaseModel):

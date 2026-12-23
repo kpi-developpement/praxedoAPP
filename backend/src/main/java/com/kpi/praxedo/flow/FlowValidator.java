@@ -32,11 +32,28 @@ public class FlowValidator {
     public static final Set<String> ERROR_ACTIONS = Set.of("retry", "skip", "stop");
 
     /** Valide la définition et la normalise (ids manquants). Lève IllegalArgumentException si invalide. */
+    /** « https://site/page Titre de la page » (titre collé avec l'adresse) devient « https://site/page ». */
+    public static String cleanUrl(String url) {
+        String u = url == null ? "" : url.strip();
+        if (u.regionMatches(true, 0, "http", 0, 4)) {
+            int sp = u.indexOf(' ');
+            int tab = u.indexOf('\t');
+            int cut = sp < 0 ? tab : (tab < 0 ? sp : Math.min(sp, tab));
+            if (cut > 0) {
+                u = u.substring(0, cut);
+            }
+        }
+        return u;
+    }
+
     public JsonNode validateAndNormalize(JsonNode definition) {
         if (definition == null || !definition.isObject()) {
             throw new IllegalArgumentException("definition doit être un objet JSON");
         }
         ObjectNode def = ((ObjectNode) definition).deepCopy();
+        if (def.hasNonNull("startUrl")) {
+            def.put("startUrl", cleanUrl(def.get("startUrl").asText()));
+        }
         if (!def.has("steps")) {
             def.putArray("steps");
         }

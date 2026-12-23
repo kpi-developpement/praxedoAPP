@@ -37,3 +37,5 @@ app:
   webhook-url: ${NOTIFY_WEBHOOK_URL:}
   cors-origins: ${CORS_ORIGINS:http://localhost:3000}
   seed-demo: ${SEED_DEMO:true}
+  # clé de chiffrement des mots de passe des flows (sinon une clé est créée dans DATA_DIR/secret.key)
+  secret-key: ${APP_SECRET_KEY:}

@@ -2,14 +2,15 @@
 
 import { useRouter } from "next/navigation";
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
-import { ArrowLeft, ArrowRight, Crosshair, Lock, Pause, Play, RotateCw, Trash2, X } from "lucide-react";
+import { AlertTriangle, ArrowLeft, ArrowRight, Check, Crosshair, Lock, Pause, Play, RotateCw, Trash2, X } from "lucide-react";
 
 import ClickShot from "@/components/ClickShot";
 import { EditorContext } from "@/components/EditorContext";
 import StepList from "@/components/StepList";
 import { useToast } from "@/components/useToast";
 import { api, recorderSocketUrl } from "@/lib/api";
-import { newStep, sentence } from "@/lib/steps";
+import { cleanUrl, isRiskyStep, isSecretName } from "@/lib/secrets";
+import { newStep, previewTemplate, sentence } from "@/lib/steps";
 import type { ElementRef, Flow, Step } from "@/lib/types";
 
 /** Élément décrit par le worker (sélecteur déjà choisi par le même moteur que le HTML collé). */
@@ -32,8 +33,11 @@ interface Picked {
 }
 
 type Mode = "pick" | "navigate";
+type Insert = { kind: "after" | "replace"; index: number };
+type Prep = { state: "running" | "ok" | "failed"; total: number; done: number; current?: string; error?: string | null };
+const AUTO_KEEP = "praxedo.autoKeep";
 type Dialog = { kind: string; message: string; default: string };
-const SHORTCUTS = ["s", "r", "z"];
+const SHORTCUTS = ["s", "r", "z", "enter", "backspace"];
 const SHOT_W = 400;
 const SHOT_H = 240;
 
@@ -96,6 +100,17 @@ export default function RecorderPage() {
   const [varName, setVarName] = useState("");
   const [newName, setNewName] = useState("Flow enregistré");
   const [saving, setSaving] = useState(false);
+  const [pending, setPending] = useState<Step[]>([]);
+  const [autoKeep, setAutoKeep] = useState(false);
+  const [insert, setInsert] = useState<Insert | null>(null);
+  const [prep, setPrep] = useState<Prep | null>(null);
+  const [secretTyped, setSecretTyped] = useState<Record<string, string>>({});
+  const order = useRef(new Map<string, number>());
+  const latestRef = useRef<Step | null>(null);
+  const keepWithSecretRef = useRef<(st: Step) => void>(() => undefined);
+  const arrivals = useRef(0);
+  const autoKeepRef = useRef(false);
+  autoKeepRef.current = autoKeep;
   const [flash, setFlash] = useState<{ x: number; y: number; n: number } | null>(null);
 
   const ws = useRef<WebSocket | null>(null);
@@ -111,8 +126,15 @@ export default function RecorderPage() {
   const wheel = useRef<{ dx: number; dy: number; timer: ReturnType<typeof setTimeout> | null }>({ dx: 0, dy: 0, timer: null });
 
   useEffect(() => {
-    const fromQuery = new URLSearchParams(window.location.search).get("flowId");
+    const q = new URLSearchParams(window.location.search);
+    const fromQuery = q.get("flowId");
     if (fromQuery) setFlowId(Number(fromQuery));
+    // Ajouter / refaire un step au milieu d'un flow (depuis l'éditeur)
+    if (fromQuery && (q.get("after") !== null || q.get("replace") !== null)) {
+      const kind = q.get("replace") !== null ? "replace" : "after";
+      setInsert({ kind, index: Number(q.get(kind)) });
+    }
+    setAutoKeep(localStorage.getItem(AUTO_KEEP) === "1");
     api.flows().then(setFlows).catch(() => undefined);
     return () => {
       ws.current?.close();
@@ -121,7 +143,10 @@ export default function RecorderPage() {
 
   useEffect(() => {
     const flow = flows.find((f) => f.id === flowId);
-    if (flow?.definition.startUrl && !url) setUrl(flow.definition.startUrl.replace(/\{\{[^}]+\}\}/g, ""));
+    if (flow?.definition.startUrl && !url) {
+      const vars = Object.fromEntries(Object.entries(flow.definition.variables ?? {}).map(([k, v]) => [k, String(v)]));
+      setUrl(cleanUrl(previewTemplate(flow.definition.startUrl, vars)).replace(/\{\{[^}]+\}\}/g, ""));
+    }
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [flowId, flows]);
 
@@ -149,23 +174,55 @@ export default function RecorderPage() {
     return () => { obs.disconnect(); if (timer) clearTimeout(timer); };
   }, [status, send, viewportOf]);
 
-  const addStep = useCallback((step: Step) => setSteps((s) => [...s, step]), []);
+  const addStep = useCallback((step: Step) => {
+    order.current.set(step.id, ++arrivals.current);
+    setSteps((s) => [...s, step]);
+  }, []);
+
+  /** Garde une action : elle prend sa place dans l'ordre où elle a été faite, même si on confirme dans le désordre. */
+  const keep = useCallback((step: Step) => {
+    setPending((p) => p.filter((x) => x.id !== step.id));
+    setSteps((list) => {
+      if (list.some((x) => x.id === step.id)) return list;
+      const n = order.current.get(step.id) ?? Number.MAX_SAFE_INTEGER;
+      const at = list.findIndex((x) => (order.current.get(x.id) ?? -1) > n);
+      return at < 0 ? [...list, step] : [...list.slice(0, at), step, ...list.slice(at)];
+    });
+  }, []);
+  const ignore = useCallback((step: Step) => setPending((p) => p.filter((x) => x.id !== step.id)), []);
 
   const onStep = useCallback((raw: Step & { seq?: number }) => {
     const { seq: n, ...step } = raw;
     const shot = n !== undefined ? shots.current.get(n) : undefined;
     if (shot) step.ref = { ...(step.ref ?? {}), clickShot: shot.shot, clickPoint: shot.point };
-    addStep(step);
-  }, [addStep]);
+    order.current.set(step.id, ++arrivals.current);
+    // Le site a déjà réagi à l'action ; ici on demande seulement s'il faut la garder comme step.
+    if (autoKeepRef.current) keep(step);
+    else setPending((p) => [...p, step]);
+  }, [keep]);
+  const toggleAutoKeep = (v: boolean) => {
+    setAutoKeep(v);
+    localStorage.setItem(AUTO_KEEP, v ? "1" : "0");
+    if (v) pending.forEach(keep);
+  };
 
-  const start = async () => {
-    if (!url) return;
+  const varOf = (st: Step) => /^\{\{([^}]+)\}\}$/.exec(st.value ?? "")?.[1];
+  const isPasswordStep = (st: Step) => st.type === "type" && !!varOf(st) && isSecretName(varOf(st)!);
+  const keepWithSecret = (st: Step) => {
+    const name = varOf(st);
+    if (name && isPasswordStep(st) && secretTyped[name]) setVariables((v) => ({ ...v, [name]: secretTyped[name] }));
+    keep(st);
+  };
+
+  const start = async (replayUntil?: number) => {
+    if (!url && replayUntil === undefined) return;
     ws.current?.close();
     setStatus("starting");
     setHasFrame(false);
     setMenu(null);
+    setPrep(null);
     try {
-      const s = await api.startRecorder(url, flowId === "" ? undefined : flowId);
+      const s = await api.startRecorder(cleanUrl(url), flowId === "" ? undefined : flowId, replayUntil);
       session.current = s.id;
       const socket = new WebSocket(recorderSocketUrl(s.id, s.key));
       ws.current = socket;
@@ -191,6 +248,7 @@ export default function RecorderPage() {
         else if (msg.type === "title") { setTitle(msg.title || ""); if (!editingAddress.current) setAddress(msg.url); }
         else if (msg.type === "cursor") { if (img.current) img.current.style.cursor = msg.cursor; }
         else if (msg.type === "step") onStep(msg.step);
+        else if (msg.type === "prep") onPrep(msg);
         else if (msg.type === "variable") setVariables((v) => ({ [msg.name]: v[msg.name] ?? "", ...v }));
         else if (msg.type === "picked" || msg.type === "selectOptions") openMenu(msg.element, msg.x, msg.y, msg.type === "picked" ? "pick" : "select");
         else if (msg.type === "tested") toast.show(`${msg.selector} : ${msg.count} élément(s) sur la page`, msg.count !== 1);
@@ -202,6 +260,16 @@ export default function RecorderPage() {
     } catch (e) {
       setStatus("idle");
       toast.show((e as Error).message, true);
+    }
+  };
+
+  const onPrep = (msg: { state: string; total?: number; stepId?: string; status?: string; done?: number; ok?: boolean; error?: string | null }) => {
+    if (msg.state === "start") setPrep({ state: "running", total: msg.total ?? 0, done: 0 });
+    else if (msg.state === "step") setPrep((p) => p && { ...p, current: msg.status === "running" ? msg.stepId : p.current, done: msg.done ?? p.done });
+    else if (msg.state === "done") {
+      setPrep((p) => ({ total: p?.total ?? 0, done: msg.ok ? p?.total ?? 0 : p?.done ?? 0, current: p?.current, state: msg.ok ? "ok" : "failed", error: msg.error }));
+      if (msg.ok) setTimeout(() => setPrep((p) => (p?.state === "ok" ? null : p)), 3000);
+      screen.current?.focus();
     }
   };
 
@@ -244,6 +312,8 @@ export default function RecorderPage() {
       if (k === "s") changeMode(mode === "pick" ? "navigate" : "pick", mode === "pick" ? record : record);
       if (k === "r") changeMode("navigate", !record);
       if (k === "z") undo();
+      if (k === "enter" && latestRef.current) keepWithSecretRef.current(latestRef.current);
+      if (k === "backspace" && latestRef.current) ignore(latestRef.current);
     };
     window.addEventListener("keydown", onShortcut);
     return () => window.removeEventListener("keydown", onShortcut);
@@ -387,23 +457,35 @@ export default function RecorderPage() {
     setSaving(true);
     try {
       let target: Flow;
+      const secretNames = Object.keys(variables).filter((k) => isSecretName(k));
       if (flowId === "") {
         target = await api.createFlow(newName.trim() || "Flow enregistré", {
-          startUrl: startUrl || url,
+          startUrl: cleanUrl(startUrl || url),
           steps,
           errorRules: [],
           variables: definitionVariables(),
+          secrets: secretNames,
           settings: { defaultDelayMs: 500, stepTimeoutMs: 10000, screenshotOnError: true, notifyOnFailure: true },
         });
       } else {
         const flow = await api.flow(flowId);
+        const base = flow.definition.steps ?? [];
+        const merged = insert
+          ? insert.kind === "after"
+            ? [...base.slice(0, insert.index + 1), ...steps, ...base.slice(insert.index + 1)]
+            : [...base.slice(0, insert.index), ...steps, ...base.slice(insert.index + 1)]
+          : [...base, ...steps];
+        // Un mot de passe tapé ici remplace l'ancien ; sinon on garde celui du flow.
+        const vars: Record<string, string> = { ...definitionVariables(), ...(flow.definition.variables ?? {}) };
+        for (const [k, v] of Object.entries(variables)) if (v) vars[k] = v;
         target = await api.saveFlow({
           ...flow,
           definition: {
             ...flow.definition,
-            startUrl: flow.definition.startUrl || startUrl || url,
-            steps: [...(flow.definition.steps ?? []), ...steps],
-            variables: { ...definitionVariables(), ...(flow.definition.variables ?? {}) },
+            startUrl: cleanUrl(flow.definition.startUrl || startUrl || url),
+            steps: merged,
+            variables: vars,
+            secrets: Array.from(new Set([...(flow.definition.secrets ?? []), ...secretNames])),
           },
         });
       }
@@ -427,6 +509,13 @@ export default function RecorderPage() {
   }), [send, status, toast]);
 
   const live = status === "live";
+  const latest = pending.length ? pending[pending.length - 1] : null;
+  latestRef.current = latest;
+  keepWithSecretRef.current = keepWithSecret;
+  const insertFlow = flowId === "" ? undefined : flows.find((f) => f.id === flowId);
+  const insertSteps = insertFlow?.definition.steps ?? [];
+  const replayCount = insert ? Math.max(0, Math.min(insertSteps.length, insert.kind === "after" ? insert.index + 1 : insert.index)) : 0;
+  const prepStep = prep?.current ? insertSteps.find((st) => st.id === prep.current) : undefined;
   const secure = address.startsWith("https://");
 
   return (
@@ -436,7 +525,44 @@ export default function RecorderPage() {
         <span className="small muted">Utilisez le site comme dans Chrome : chaque action devient un step, avec l&apos;image de l&apos;endroit cliqué.</span>
       </div>
 
-      {!live && (
+      {!live && insert && insertFlow && (
+        <div className="card rec-start insert-panel" style={{ marginBottom: 16 }}>
+          <h2 style={{ margin: "0 0 4px" }}>
+            {insert.kind === "after"
+              ? insert.index < 0 ? `Ajouter des steps au début de « ${insertFlow.name} »`
+                : `Ajouter des steps après le step ${insert.index + 1}${insertSteps[insert.index] ? ` « ${sentence(insertSteps[insert.index])} »` : ""}`
+              : `Refaire le step ${insert.index + 1}${insertSteps[insert.index] ? ` « ${sentence(insertSteps[insert.index])} »` : ""}`}
+          </h2>
+          {replayCount > 0 ? (
+            <>
+              <p className="help" style={{ marginTop: 4 }}>
+                Pour arriver au bon endroit, le navigateur refait d&apos;abord {replayCount === 1 ? "le step" : `les ${replayCount} steps`} d&apos;avant,
+                pour de vrai sur le site, avec le mot de passe du flow. Ensuite vous avez la main.
+              </p>
+              <ol className="replay-list">
+                {insertSteps.slice(0, replayCount).map((st, i) => (
+                  <li key={st.id} className={isRiskyStep(st) ? "risky" : ""}>
+                    <span className="replay-n">{i + 1}</span>{sentence(st)}
+                    {isRiskyStep(st) && <span className="badge warn"><AlertTriangle size={12} /> fait une vraie action sur le site</span>}
+                  </li>
+                ))}
+              </ol>
+              <div className="row" style={{ marginTop: 10 }}>
+                <button className="primary" disabled={status === "starting"} onClick={() => start(replayCount)}>
+                  {status === "starting" ? "Ouverture…" : `Refaire ${replayCount === 1 ? "ce step" : `ces ${replayCount} steps`} et ouvrir`}
+                </button>
+                <button disabled={status === "starting" || !url} onClick={() => start()}>Ouvrir la page de départ sans rien refaire</button>
+              </div>
+            </>
+          ) : (
+            <div className="row" style={{ marginTop: 10 }}>
+              <button className="primary" disabled={status === "starting" || !url} onClick={() => start()}>Ouvrir la page de départ</button>
+            </div>
+          )}
+        </div>
+      )}
+
+      {!live && !insert && (
         <div className="card rec-start" style={{ marginBottom: 16 }}>
           <div className="row">
             <select value={flowId} onChange={(e) => setFlowId(e.target.value === "" ? "" : Number(e.target.value))}>
@@ -445,7 +571,7 @@ export default function RecorderPage() {
             </select>
             <input className="mono" style={{ flex: 1, minWidth: 260 }} placeholder="https://eu5.praxedo.com/..." value={url}
                    onChange={(e) => setUrl(e.target.value)} onKeyDown={(e) => e.key === "Enter" && start()} />
-            <button className="primary" onClick={start} disabled={!url || status === "starting"}>
+            <button className="primary" onClick={() => start()} disabled={!url || status === "starting"}>
               {status === "starting" ? "Ouverture…" : status === "closed" ? "Rouvrir" : "Ouvrir le site"}
             </button>
           </div>
@@ -505,6 +631,42 @@ export default function RecorderPage() {
                 {status === "starting" ? <><span className="spinner" />Le worker ouvre la page…</> :
                   status === "closed" ? "Session fermée. Cliquez « Rouvrir » pour recommencer." :
                     "Entrez l'adresse du site et cliquez « Ouvrir le site ». Vous l'utilisez ici comme dans Chrome."}
+              </div>
+            )}
+            {prep?.state === "running" && (
+              <div className="prep-overlay">
+                <div className="prep-card">
+                  <span className="spinner" />
+                  <strong>Le navigateur refait les steps d&apos;avant… {Math.min(prep.done + 1, prep.total)}/{prep.total}</strong>
+                  {prepStep && <span className="small muted">{sentence(prepStep)}</span>}
+                  <span className="prep-bar"><span style={{ width: `${prep.total ? (prep.done / prep.total) * 100 : 0}%` }} /></span>
+                </div>
+              </div>
+            )}
+            {prep?.state === "ok" && <div className="prep-note ok"><Check size={14} /> Vous êtes à l&apos;endroit voulu du flow. À vous.</div>}
+            {prep?.state === "failed" && (
+              <div className="prep-note failed">
+                <AlertTriangle size={14} />
+                <span>Le step {prep.done + 1} n&apos;a pas marché{prep.error ? ` : ${prep.error}` : ""}. Le navigateur est resté sur cette page : continuez à la main.</span>
+                <button className="icon ghost xs" onClick={() => setPrep(null)}><X size={13} /></button>
+              </div>
+            )}
+            {latest && prep?.state !== "running" && (
+              <div className="confirm-pop" key={latest.id} onPointerDown={(e) => e.stopPropagation()} onKeyDown={(e) => e.stopPropagation()}>
+                {(latest.ref?.clickShot || latest.ref?.shot) && <ClickShot refInfo={latest.ref} size="sm" />}
+                <div className="confirm-text">
+                  <span className="small muted">Enregistrer comme step ?{pending.length > 1 ? ` (+${pending.length - 1} en attente)` : ""}</span>
+                  <strong>{sentence(latest)}</strong>
+                  {isPasswordStep(latest) && (
+                    <input type="password" className="confirm-secret" autoComplete="new-password"
+                           placeholder="Mot de passe pour les runs (gardé chiffré, optionnel)"
+                           value={secretTyped[varOf(latest)!] ?? ""}
+                           onChange={(e) => setSecretTyped((v) => ({ ...v, [varOf(latest)!]: e.target.value }))}
+                           onKeyDown={(e) => { if (e.key === "Enter") keepWithSecret(latest); }} />
+                  )}
+                </div>
+                <button className="primary sm" title="Alt+Entrée" onClick={() => { keepWithSecret(latest); screen.current?.focus(); }}><Check size={14} /> Garder</button>
+                <button className="sm ghost" title="Alt+Retour arrière" onClick={() => { ignore(latest); screen.current?.focus(); }}>Ignorer</button>
               </div>
             )}
             {mode === "pick" && live && <div className="pick-banner">Choisir un élément : cliquez ce que vous voulez extraire, attendre ou survoler. <kbd>Alt</kbd>+<kbd>S</kbd> pour revenir.</div>}
@@ -578,18 +740,45 @@ export default function RecorderPage() {
 
         <aside className="card sticky rec-side">
           <div className="row" style={{ marginBottom: 8 }}>
-            <h2 style={{ margin: 0 }}>Actions ({steps.length})</h2>
+            <h2 style={{ margin: 0 }}>Steps gardés ({steps.length})</h2>
             <span className="spacer" />
             {steps.length > 0 && <button className="sm ghost" onClick={() => setDetailed(!detailed)}>{detailed ? "Vue images" : "Modifier"}</button>}
             {steps.length > 0 && <button className="sm ghost" title="Alt+Z" onClick={undo}>Annuler</button>}
             {steps.length > 0 && <button className="sm ghost" onClick={() => { if (confirm("Vider la liste ?")) setSteps([]); }}>Vider</button>}
           </div>
+          <label className="check small" style={{ marginBottom: 8 }}>
+            <input type="checkbox" checked={autoKeep} onChange={(e) => toggleAutoKeep(e.target.checked)} />
+            Garder chaque action sans demander
+          </label>
+          {pending.length > 0 && (
+            <div className="pending-box">
+              <div className="row" style={{ marginBottom: 6 }}>
+                <strong className="small">À confirmer ({pending.length})</strong>
+                <span className="spacer" />
+                <button className="sm ghost" onClick={() => pending.forEach(keepWithSecret)}>Tout garder</button>
+                <button className="sm ghost" onClick={() => setPending([])}>Tout ignorer</button>
+              </div>
+              <ol className="action-list">
+                {pending.map((st) => (
+                  <li key={st.id} className="action-card pending">
+                    <span className="action-num">?</span>
+                    {(st.ref?.clickShot || st.ref?.shot) ? <ClickShot refInfo={st.ref} size="md" /> : <span className="click-shot md empty" />}
+                    <span className="action-text"><span>{sentence(st)}</span></span>
+                    <span className="stack" style={{ gap: 4 }}>
+                      <button className="icon ghost" title="Garder" onClick={() => keepWithSecret(st)}><Check size={15} /></button>
+                      <button className="icon ghost danger" title="Ignorer" onClick={() => ignore(st)}><X size={15} /></button>
+                    </span>
+                  </li>
+                ))}
+              </ol>
+            </div>
+          )}
           {detailed ? (
-            <StepList steps={steps} onChange={setSteps} emptyHint={<>Aucune action pour l&apos;instant.</>} />
+            <StepList steps={steps} onChange={setSteps} emptyHint={<>Aucun step gardé pour l&apos;instant.</>} />
           ) : steps.length === 0 ? (
             <div className="rec-hint">
               <strong>Utilisez le site normalement.</strong>
-              <span>Chaque clic, saisie ou choix dans une liste apparaît ici avec l&apos;image de l&apos;endroit exact. Gardez ce qui sert, supprimez le reste.</span>
+              <span>Après chaque clic, saisie ou choix dans une liste, l&apos;app vous demande « Enregistrer comme step ? », avec l&apos;image de l&apos;endroit exact. Le site, lui, réagit normalement.</span>
               <span className="small muted">Les mots de passe ne sont jamais enregistrés : ils deviennent une variable.</span>
             </div>
           ) : (
@@ -614,7 +803,12 @@ export default function RecorderPage() {
             </p>
           )}
           <div className="stack" style={{ marginTop: 12 }}>
-            {flowId === "" ? (
+            {insert ? (
+              <button className="primary" disabled={!steps.length || saving} onClick={save}>
+                {insert.kind === "replace" ? `Remplacer le step ${insert.index + 1} par ces steps`
+                  : insert.index < 0 ? "Insérer ces steps au début" : `Insérer ces steps après le step ${insert.index + 1}`}
+              </button>
+            ) : flowId === "" ? (
               <>
                 <input value={newName} onChange={(e) => setNewName(e.target.value)} placeholder="Nom du flow" />
                 <button className="primary" disabled={!steps.length || saving} onClick={save}>Créer le flow avec ces actions</button>

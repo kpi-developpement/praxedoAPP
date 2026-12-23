@@ -240,6 +240,8 @@ class Recorder:
             await self.key(msg["key"])
             return
         if kind == "text":
+            if self.record and not self.focused:
+                await self.track_focus()
             await page.keyboard.insert_text(msg.get("text", ""))
             return
         if kind == "goto":
@@ -357,6 +359,10 @@ class Recorder:
             pass
 
     async def key(self, key: str):
+        if self.record and not self.focused and (len(key) == 1 or key in ("Backspace", "Delete")):
+            # Champ déjà actif sans clic (autofocus du site, ex : identifiant sur une page de connexion) :
+            # on note sa valeur AVANT de taper, sinon la saisie ne deviendrait jamais un step.
+            await self.track_focus()
         if key in KEYS_THAT_LEAVE_FIELD and self.focused:
             selector, ref = self.focused["selector"], self.focused.get("ref")
             await self.flush_field()
@@ -403,6 +409,7 @@ class RecorderSession:
         self.created = time.monotonic()
         self.viewport = dict(VIEWPORT)
         self.dialog: Any = None
+        self.replay: Any = None  # FlowDef des steps à rejouer avant de laisser la main (ajout au milieu d'un flow)
 
     async def send(self, message: dict):
         if self.ws is None:
@@ -450,6 +457,58 @@ class RecorderSession:
         self.cdp = await self.context.new_cdp_session(page)
         self.cdp.on("Page.screencastFrame", lambda params: asyncio.create_task(self.on_frame(params)))
         await self.start_screencast()
+
+    async def prepare(self) -> bool:
+        """Rejoue les steps d'avant (vraiment, sur le site) pour amener le navigateur à l'endroit du flow
+        où l'utilisateur veut ajouter ou refaire un step. Il voit chaque step passer ; en cas d'échec, il a la main
+        sur la page telle qu'elle est."""
+        from .driver import PlaywrightDriver
+        from .engine import Engine, RunContext
+
+        flow = self.replay
+        if flow is None:
+            return True
+        flow = flow.model_copy(deep=True)
+        flow.settings.defaultDelayMs = min(flow.settings.defaultDelayMs, 250)
+        flow.settings.screenshotOnError = False
+        for st in flow.steps:
+            if st.delayBeforeMs:
+                st.delayBeforeMs = min(st.delayBeforeMs, 600)
+        total = len(flow.steps)
+        await self.send({"type": "prep", "state": "start", "total": total,
+                         "steps": [{"id": st.id} for st in flow.steps]})
+        result: dict[str, Any] = {}
+
+        async def emit(event: dict):
+            kind = event.get("type")
+            if kind == "progress":
+                await self.send({"type": "prep", "state": "step", "stepId": event.get("stepId"),
+                                 "status": event.get("state"), "done": event.get("stepsDone")})
+            elif kind == "log" and event.get("level") == "error":
+                result["error"] = event.get("message")
+            elif kind == "status":
+                result["status"] = event.get("status")
+                if event.get("error"):
+                    result["error"] = event["error"]
+
+        if self.recorder:
+            self.recorder.record = False
+        ctx = RunContext(run_id=0, flow=flow, driver=PlaywrightDriver(self.page), emit=emit)
+        try:
+            status = await Engine(ctx).run()
+        except Exception as exc:  # noqa: BLE001
+            status, result["error"] = "failed", str(exc).splitlines()[0]
+        try:
+            await self.page.evaluate("() => document.getElementById('__praxedo_run_box')?.remove()")
+        except Exception:  # noqa: BLE001
+            pass
+        ok = status == "succeeded"
+        await self.send({"type": "prep", "state": "done", "ok": ok, "error": None if ok else result.get("error"),
+                         "url": self.page.url})
+        if self.recorder:
+            self.recorder.last_action = time.monotonic()
+        self.replay = None
+        return ok
 
     async def start_screencast(self):
         await self.cdp.send("Page.startScreencast", {

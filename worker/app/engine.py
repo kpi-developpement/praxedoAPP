@@ -105,7 +105,9 @@ class Engine:
         await self.ctx.emit({"type": "notify", "level": level, "title": title, "message": message})
 
     async def send_data(self):
-        await self.ctx.emit({"type": "data", "datasets": self.ctx.datasets, "variables": self.ctx.variables,
+        # Les mots de passe ne quittent jamais le worker (ni dans les données du run, ni dans l'app).
+        visible = {k: v for k, v in self.ctx.variables.items() if not self.flow.is_secret(k)}
+        await self.ctx.emit({"type": "data", "datasets": self.ctx.datasets, "variables": visible,
                              "heals": self.ctx.heals})
 
     async def sleep(self, ms: int | None):

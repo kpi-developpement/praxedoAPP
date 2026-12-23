@@ -399,9 +399,11 @@ async def start_recorder(req: RecorderRequest):
         await _close_recorder(oldest.id)
     rec = RecorderSession(req.sessionKey, video_dir=str(config.media_dir / f"rec-{secrets.token_hex(4)}"))
     rec.backend_url = req.backendUrl
+    rec.replay = req.replay
     browser = await browsers.browser()
     state = browsers.session_path(req.sessionKey)
-    await rec.start(browser, req.url, str(state) if state and state.exists() else None)
+    # Avec des steps à rejouer, c'est le flow qui ouvre sa page de départ (comme un vrai run).
+    await rec.start(browser, "about:blank" if req.replay else req.url, str(state) if state and state.exists() else None)
     recorders[rec.id] = rec
     asyncio.create_task(_close_if_unused(rec.id))
     return {"id": rec.id, "key": rec.key}
@@ -438,7 +440,14 @@ async def recorder_ws(ws: WebSocket, rec_id: str, key: str = ""):
             except Exception as exc:  # noqa: BLE001 - on garde la session ouverte
                 await rec.send({"type": "error", "message": str(exc).splitlines()[0][:300]})
 
-    consumer = asyncio.create_task(consume())
+    prep = asyncio.create_task(rec.prepare()) if rec.replay is not None else None
+
+    async def consume_after_prep():
+        if prep is not None:
+            await asyncio.gather(prep, return_exceptions=True)
+        await consume()
+
+    consumer = asyncio.create_task(consume_after_prep())
     try:
         while True:
             msg = await ws.receive_json()
@@ -452,6 +461,8 @@ async def recorder_ws(ws: WebSocket, rec_id: str, key: str = ""):
         pass
     finally:
         consumer.cancel()
+        if prep is not None:
+            prep.cancel()
         rec.ws = None
         await _close_recorder(rec_id)
 

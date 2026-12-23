@@ -1,0 +1,28 @@
+<!doctype html>
+<html lang="fr">
+<head><meta charset="utf-8"><title>Connexion (étape 2) - Démo interventions</title><link rel="stylesheet" href="style.css"></head>
+<body>
+<header><strong>Démo Interventions</strong></header>
+<main>
+  <h1>Mot de passe</h1>
+  <p id="who"></p>
+  <form id="step2">
+    <label for="pass">Mot de passe</label>
+    <input id="pass" name="credentials.passcode" type="password" autocomplete="current-password">
+    <div><input class="button button-primary" type="submit" value="Vérifier"></div>
+    <p id="err" class="error" hidden>Mot de passe incorrect</p>
+  </form>
+</main>
+<script>
+  const user = sessionStorage.getItem("demo_user");
+  if (!user) location.href = "login-user.html" + location.search;
+  document.getElementById("who").textContent = "Compte : " + user;
+  document.getElementById("step2").addEventListener("submit", (e) => {
+    e.preventDefault();
+    if (document.getElementById("pass").value !== "s3cret") { document.getElementById("err").hidden = false; return; }
+    localStorage.setItem("demo_user", user);
+    location.href = "interventions.html" + location.search;
+  });
+</script>
+</body>
+</html>

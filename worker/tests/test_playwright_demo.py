@@ -369,3 +369,101 @@ def test_recorder_behaves_like_chrome(server):
     assert any(m["type"] == "dialog" and m["message"] == "Continuer ?" for m in messages)
     assert answer_value == "oui"
     assert frames and frames[-1]["width"] == 1000
+
+
+def test_multi_page_login_record_then_insert_in_the_middle(server):
+    """Connexion en deux pages. 1) L'identifiant est tapé sans clic (champ actif d'office) : il doit devenir un step.
+    2) Ajout au milieu : le navigateur rejoue les steps d'avant et s'arrête sur la page du mot de passe,
+    puis les nouvelles actions sont enregistrées. 3) Si un step d'avant échoue, l'utilisateur garde la main."""
+    from app.models import FlowDef as Def
+    from app.recorder import RecorderSession
+
+    class FakeWs:
+        def __init__(self):
+            self.messages: list[dict] = []
+
+        async def send_json(self, m):
+            self.messages.append(m)
+
+    async def center(page, sel):
+        box = await page.locator(sel).bounding_box()
+        return box["x"] + box["width"] / 2, box["y"] + box["height"] / 2
+
+    async def click(rec, sel, seq):
+        x, y = await center(rec.page, sel)
+        await rec.recorder.handle({"type": "down", "x": x, "y": y, "seq": seq})
+        await rec.recorder.handle({"type": "up", "x": x, "y": y, "click": True, "seq": seq})
+
+    async def go():
+        async with playwright.async_playwright() as p:
+            browser = await p.chromium.launch()
+
+            # 1) enregistrement complet
+            rec = RecorderSession(None)
+            ws = FakeWs()
+            rec.ws = ws
+            await rec.start(browser, f"{server}/login-user.html", None)
+            await rec.recorder.handle({"type": "mode", "mode": "navigate", "record": True})
+            await rec.page.wait_for_selector("#identifier")
+            for ch in "demo":  # pas de clic : le champ a l'autofocus
+                await rec.recorder.handle({"type": "key", "key": ch})
+            await click(rec, 'input[value="Suivant"]', 1)
+            await rec.page.wait_for_url("**/login-pass.html*")
+            await rec.page.wait_for_selector("#pass")
+            await click(rec, "#pass", 2)
+            for ch in "s3cret":
+                await rec.recorder.handle({"type": "key", "key": ch})
+            await click(rec, 'input[value="Vérifier"]', 3)
+            await rec.page.wait_for_url("**/interventions.html*")
+            await asyncio.sleep(0.3)
+            await rec.close(None)
+            recorded = [m["step"] for m in ws.messages if m["type"] == "step"]
+
+            # 2) ajout au milieu : rejoue les 2 premiers steps, puis la main est sur la page du mot de passe
+            replay = Def.model_validate({"startUrl": f"{server}/login-user.html Connexion - Démo",
+                                         "steps": recorded[:2], "variables": {"motDePasse": "s3cret"}})
+            rec2 = RecorderSession(None)
+            ws2 = FakeWs()
+            rec2.ws = ws2
+            rec2.replay = replay
+            await rec2.start(browser, "about:blank", None)
+            ok = await rec2.prepare()
+            url_after_prep = rec2.page.url
+            await rec2.recorder.handle({"type": "mode", "mode": "navigate", "record": True})
+            await click(rec2, "#pass", 1)
+            for ch in "s3cret":
+                await rec2.recorder.handle({"type": "key", "key": ch})
+            await click(rec2, 'input[value="Vérifier"]', 2)
+            await rec2.page.wait_for_url("**/interventions.html*")
+            await asyncio.sleep(0.3)
+            await rec2.close(None)
+
+            # 3) un step d'avant qui échoue
+            broken = Def.model_validate({"startUrl": f"{server}/login-user.html", "settings": {"stepTimeoutMs": 1500},
+                                         "steps": [{"id": "x", "type": "click", "selector": "#nexiste-pas"}]})
+            rec3 = RecorderSession(None)
+            ws3 = FakeWs()
+            rec3.ws = ws3
+            rec3.replay = broken
+            await rec3.start(browser, "about:blank", None)
+            ok3 = await rec3.prepare()
+            await rec3.close(None)
+            await browser.close()
+            return recorded, ok, url_after_prep, ws2.messages, ok3, ws3.messages
+
+    recorded, ok, url_after_prep, msgs2, ok3, msgs3 = asyncio.run(go())
+    assert [(s["type"], s.get("seq")) for s in recorded] == [("type", None), ("click", 1), ("type", 2), ("click", 3)], recorded
+    assert recorded[0]["value"] == "demo"
+    assert recorded[2]["value"] == "{{motDePasse}}"
+    assert "s3cret" not in str(recorded)
+
+    assert ok and url_after_prep.endswith("login-pass.html")
+    prep = [m for m in msgs2 if m["type"] == "prep"]
+    assert prep[0]["state"] == "start" and prep[0]["total"] == 2 and prep[-1] == {**prep[-1], "state": "done", "ok": True}
+    new_steps = [m["step"] for m in msgs2 if m["type"] == "step"]
+    assert [s["type"] for s in new_steps] == ["type", "click"]  # rien des steps rejoués
+    assert "s3cret" not in str(msgs2)
+
+    assert not ok3
+    done3 = [m for m in msgs3 if m["type"] == "prep"][-1]
+    assert done3["ok"] is False and done3["error"]

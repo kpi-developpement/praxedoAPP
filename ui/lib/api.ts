@@ -90,10 +90,11 @@ export const api = {
     }),
   selectorFromHtml: (html: string) =>
     request<HtmlConversion>("/api/selector/from-html", { method: "POST", body: JSON.stringify({ html }) }),
-  startRecorder: (url: string, flowId?: number) =>
+  /** replayUntil : rejouer d'abord les N premiers steps du flow (ajout ou correction d'un step au milieu). */
+  startRecorder: (url: string, flowId?: number, replayUntil?: number) =>
     request<{ id: string; key: string }>("/api/recorder/sessions", {
       method: "POST",
-      body: JSON.stringify({ url, flowId: flowId ?? null }),
+      body: JSON.stringify({ url, flowId: flowId ?? null, replayUntil: replayUntil ?? null }),
     }),
   stopRecorder: (id: string) => request<void>(`/api/recorder/sessions/${id}`, { method: "DELETE" }),
   notifications: () => request<{ unread: number; items: Notification[] }>("/api/notifications"),

@@ -11,10 +11,12 @@ public class FlowService {
 
     private final FlowRepository repository;
     private final FlowValidator validator;
+    private final com.kpi.praxedo.secret.FlowSecrets secrets;
 
-    public FlowService(FlowRepository repository, FlowValidator validator) {
+    public FlowService(FlowRepository repository, FlowValidator validator, com.kpi.praxedo.secret.FlowSecrets secrets) {
         this.repository = repository;
         this.validator = validator;
+        this.secrets = secrets;
     }
 
     public List<Flow> list() {
@@ -57,6 +59,10 @@ public class FlowService {
     private void apply(Flow flow, FlowRequest req) {
         flow.setName(req.name().trim());
         flow.setDescription(req.description());
-        flow.setDefinition(validator.validateAndNormalize(req.definition()));
+        com.fasterxml.jackson.databind.node.ObjectNode def =
+                (com.fasterxml.jackson.databind.node.ObjectNode) validator.validateAndNormalize(req.definition());
+        // Les mots de passe ne vont jamais en clair dans la base.
+        secrets.protect(def, flow.getDefinition());
+        flow.setDefinition(def);
     }
 }
