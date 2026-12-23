@@ -279,6 +279,9 @@ class Engine:
         label = ctx.r(step.itemLabel) if step.itemLabel else (str(item.get("nom")) if isinstance(item, dict) and item.get("nom")
                                                               else f"Élément {index + 1}")
         ctx.item_check, ctx.item_sent = None, False
+        total = extra.get("total")
+        # Repère lu par le panneau en direct : sur quel élément on est, et combien il en reste.
+        await self.log("info", f"▶ Fichier {index + 1}/{total} : {label}" if total else f"▶ Élément {index + 1} : {label}", step)
         started = time.monotonic()
         try:
             await self.exec_steps(step.steps)

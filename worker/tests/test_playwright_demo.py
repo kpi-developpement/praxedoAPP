@@ -552,3 +552,71 @@ def test_file_template_on_dashboard_imitation_with_expired_certificate(tmp_path)
     # même le fichier refusé n'est pas compté réussi : sans signe défini, tout est « à vérifier »
     assert [i["status"] for i in ctx2.items] == ["unconfirmed", "unconfirmed", "unconfirmed"]
     assert status2 == "succeeded"
+
+
+def test_two_people_launch_the_same_file_flow_at_the_same_time(tmp_path):
+    """Ouail et Zouheir lancent le même flow en même temps, chacun avec ses fichiers et son compte :
+    deux navigateurs séparés, chaque fichier envoyé une fois, par le bon compte, et chaque run ne voit
+    que ses propres fichiers et résultats."""
+    import json
+    import threading
+    from pathlib import Path
+
+    from app.browser import BrowserManager
+    from app.driver import PlaywrightDriver
+
+    from .fixtures import dashboard
+
+    cert, key = dashboard.expired_certificate(tmp_path)
+    srv = uvicorn.Server(uvicorn.Config(dashboard.app, host="127.0.0.1", port=8769, log_level="warning",
+                                       ssl_certfile=cert, ssl_keyfile=key))
+    threading.Thread(target=srv.run, daemon=True).start()
+    time.sleep(1.5)
+    dashboard.received.clear()
+    dashboard.received_by.clear()
+
+    template = json.loads((Path(__file__).parents[2] / "backend/src/main/resources/templates/mig-dashboard-zouheir.json")
+                          .read_text(encoding="utf-8"))["definition"]
+
+    def flow(user: str, names: list[str]) -> FlowDef:
+        folder = tmp_path / f"pc-{user}" / "SAV"
+        folder.mkdir(parents=True)
+        files = []
+        for n in names:
+            (folder / n).write_bytes(b"PK fake excel")
+            files.append({"id": n, "nom": n, "dossier": "SAV", "sha256": "x", "chemin": str(folder / n)})
+        d = json.loads(json.dumps(template))
+        d["startUrl"] = "https://127.0.0.1:8769/"
+        d["settings"].update({"allowInvalidCertHosts": ["127.0.0.1"], "defaultDelayMs": 80, "stepTimeoutMs": 6000})
+        d["variables"].update({"identifiant": user, "motDePasse": "pw", "messageSucces": "text=importé avec succès",
+                               "fichiers": files})
+        return FlowDef.model_validate(d)
+
+    mgr = BrowserManager()
+
+    async def one(run_id: int, definition: FlowDef):
+        async def emit(_):
+            return None
+        async with mgr.page("flow-9", use_session=False, save_session=False,
+                            insecure_hosts=definition.settings.allowInvalidCertHosts) as page:
+            ctx = RunContext(run_id=run_id, flow=definition, driver=PlaywrightDriver(page), emit=emit)
+            status = await Engine(ctx).run()
+        return status, ctx
+
+    async def both():
+        try:
+            return await asyncio.gather(one(1, flow("ouail", ["o1.xlsx", "o2.xlsx", "o3.xlsx"])),
+                                        one(2, flow("zouheir", ["z1.xlsx", "z2.xlsx"])))
+        finally:
+            await mgr.close()
+
+    (s1, c1), (s2, c2) = asyncio.run(both())
+    srv.should_exit = True
+    assert (s1, s2) == ("succeeded", "succeeded")
+    assert [i["nom"] for i in c1.items] == ["o1.xlsx", "o2.xlsx", "o3.xlsx"]
+    assert [i["nom"] for i in c2.items] == ["z1.xlsx", "z2.xlsx"]
+    assert all(i["status"] == "ok" for i in c1.items + c2.items)
+    # chaque fichier une seule fois, envoyé par le compte de la personne qui l'a choisi
+    assert sorted(dashboard.received_by) == sorted([("ouail", "o1.xlsx"), ("ouail", "o2.xlsx"), ("ouail", "o3.xlsx"),
+                                                   ("zouheir", "z1.xlsx"), ("zouheir", "z2.xlsx")])
+    assert len(c1.datasets["résultats"]) == 3 and len(c2.datasets["résultats"]) == 2

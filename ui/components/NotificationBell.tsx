@@ -5,6 +5,7 @@ import Link from "next/link";
 import { useCallback, useEffect, useRef, useState } from "react";
 
 import { api } from "@/lib/api";
+import { isMine } from "@/lib/myRuns";
 import type { Notification } from "@/lib/types";
 
 export default function NotificationBell() {
@@ -15,8 +16,10 @@ export default function NotificationBell() {
 
   const load = useCallback(() => {
     api.notifications().then((r) => {
-      setItems(r.items);
-      setUnread(r.unread);
+      // Les notifications d'un run ne s'affichent que dans le navigateur qui l'a lancé.
+      const mine = r.items.filter((n) => n.runId == null || isMine(n.runId));
+      setItems(mine);
+      setUnread(mine.filter((n) => !n.read).length);
     }).catch(() => undefined);
   }, []);
 

@@ -1,16 +1,17 @@
 "use client";
 
-import { CircleDot, Crosshair, Play, Plus } from "lucide-react";
+import { CircleDot, Crosshair, Eye, Play, Plus } from "lucide-react";
 import { motion } from "motion/react";
 import Link from "next/link";
 import { useRouter } from "next/navigation";
 import { useEffect, useMemo, useState } from "react";
 
 import HeroDemo from "@/components/HeroDemo";
-import { announceRun } from "@/components/RunDock";
+import { announceRun, followRun } from "@/components/RunDock";
 import { useToast } from "@/components/useToast";
 import { api } from "@/lib/api";
 import { RUN_STATUS_LABEL, timeAgo } from "@/lib/labels";
+import { isMine } from "@/lib/myRuns";
 import { countSteps } from "@/lib/steps";
 import type { Flow, Run } from "@/lib/types";
 
@@ -26,6 +27,12 @@ export default function FlowsPage() {
     api.runs().then(setRuns).catch(() => undefined);
   };
 
+  // Les runs en cours lancés depuis CE navigateur se suivent depuis leur carte.
+  useEffect(() => {
+    const t = setInterval(() => api.runs().then(setRuns).catch(() => undefined), 5000);
+    return () => clearInterval(t);
+  }, []);
+
   useEffect(() => {
     load();
     api.workerHealth().then(() => setWorker("ok")).catch(() => setWorker("down"));
@@ -35,6 +42,14 @@ export default function FlowsPage() {
   const lastRun = useMemo(() => {
     const map: Record<number, Run> = {};
     for (const r of runs) if (!map[r.flowId]) map[r.flowId] = r;
+    return map;
+  }, [runs]);
+
+  const myLive = useMemo(() => {
+    const map: Record<number, Run> = {};
+    for (const r of runs) {
+      if ((r.status === "RUNNING" || r.status === "QUEUED") && isMine(r.id) && !map[r.flowId]) map[r.flowId] = r;
+    }
     return map;
   }, [runs]);
 
@@ -110,13 +125,15 @@ export default function FlowsPage() {
       <div className="flow-cards">
         {flows?.map((f, i) => {
           const last = lastRun[f.id];
+          const live = myLive[f.id];
           return (
-            <motion.div className="flow-card" key={f.id} layout
+            <motion.div className={`flow-card${live ? " is-live" : ""}`} key={f.id} layout
                         initial={{ opacity: 0, y: 14 }} animate={{ opacity: 1, y: 0 }}
                         transition={{ delay: Math.min(i, 10) * 0.04 }}>
               <div className="row" style={{ alignItems: "flex-start" }}>
                 <div style={{ flex: 1, minWidth: 0 }}>
                   <Link href={`/flows/${f.id}`} className="flow-name">{f.name}</Link>
+                  {f.definition.templateId && <span className="badge tpl-badge">Modèle prêt</span>}
                   {f.description && <div className="small muted flow-desc">{f.description}</div>}
                 </div>
                 {last && (
@@ -132,7 +149,9 @@ export default function FlowsPage() {
                 {last && <span>dernier run {timeAgo(last.createdAt)}</span>}
               </div>
               <div className="row" style={{ marginTop: 12 }}>
-                <button className="sm primary" onClick={() => run(f)}><Play size={13} /> Lancer</button>
+                {live
+                  ? <button className="sm primary live-btn" onClick={() => followRun(live)}><Eye size={13} /> Voir l'écran</button>
+                  : <button className="sm primary" onClick={() => run(f)}><Play size={13} /> Lancer</button>}
                 <Link className="btn sm" href={`/flows/${f.id}`}>Modifier</Link>
                 <span className="spacer" />
                 <button className="sm ghost" onClick={() => duplicate(f)}>Dupliquer</button>

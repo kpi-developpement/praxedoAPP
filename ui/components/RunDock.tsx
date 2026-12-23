@@ -7,12 +7,20 @@ import { useCallback, useEffect, useRef, useState } from "react";
 import { api, runLiveUrl, streamUrl } from "@/lib/api";
 import { RUN_STATUS_LABEL } from "@/lib/labels";
 import { sentence } from "@/lib/steps";
+import { isMine, myRun, rememberRun } from "@/lib/myRuns";
 import type { Run, Step } from "@/lib/types";
 
 /** Événement envoyé par les boutons « Lancer » : le dock s'ouvre tout de suite sur ce run. */
 export const RUN_STARTED = "praxedo:run-started";
 
-export function announceRun(run: Run) {
+/** Run lancé depuis ce navigateur : on le retient (suivi, notifications) et le panneau s'ouvre dessus. */
+export function announceRun(run: Run, total?: number) {
+  rememberRun(run.id, run.flowId, total);
+  window.dispatchEvent(new CustomEvent(RUN_STARTED, { detail: run }));
+}
+
+/** Rouvre le panneau en direct sur un run de ce navigateur (bouton « Suivre » de l'accueil). */
+export function followRun(run: Run) {
   window.dispatchEvent(new CustomEvent(RUN_STARTED, { detail: run }));
 }
 
@@ -40,6 +48,7 @@ export default function RunDock() {
   const [minimized, setMinimized] = useState(false);
   const [dismissed, setDismissed] = useState<number | null>(null);
   const [others, setOthers] = useState(0);
+  const [currentItem, setCurrentItem] = useState("");
   const frame = useRef<HTMLImageElement>(null);
   const runRef = useRef<Run | null>(null);
   useEffect(() => {
@@ -54,6 +63,7 @@ export default function RunDock() {
     setHasFrame(false);
     setCurrent(r.currentStepId ?? null);
     setLastLine("");
+    setCurrentItem("");
     api.flow(r.flowId).then((f) => setSteps(f.definition.steps ?? [])).catch(() => setSteps([]));
   }, []);
 
@@ -64,10 +74,11 @@ export default function RunDock() {
     return () => window.removeEventListener(RUN_STARTED, onStart);
   }, [open]);
 
-  // Runs lancés ailleurs (autre onglet, API) : on les retrouve toutes les 5 s
+  // Runs lancés depuis CE navigateur (après un rechargement de page, autre onglet) : on les retrouve toutes les 5 s.
+  // Ceux lancés depuis un autre PC ne s'ouvrent pas ici.
   useEffect(() => {
     const poll = () => api.runs().then((list) => {
-      const active = list.filter((r) => r.status === "RUNNING" || r.status === "QUEUED");
+      const active = list.filter((r) => (r.status === "RUNNING" || r.status === "QUEUED") && isMine(r.id));
       setOthers(active.length);
       if (!runRef.current && active.length && active[0].id !== dismissed) open(active[0]);
     }).catch(() => undefined);
@@ -81,11 +92,20 @@ export default function RunDock() {
     if (!run) return;
     const source = new EventSource(streamUrl(run.id));
     source.addEventListener("status", (e) => setRun(JSON.parse((e as MessageEvent).data)));
+    source.addEventListener("data", (e) => {
+      const out = JSON.parse((e as MessageEvent).data);
+      setRun((r) => (r ? { ...r, output: out } : r));
+    });
     source.addEventListener("progress", (e) => {
       const p = JSON.parse((e as MessageEvent).data);
       if (p.state === "running" && p.stepId) setCurrent(p.stepId);
     });
-    source.addEventListener("log", (e) => setLastLine(JSON.parse((e as MessageEvent).data).message));
+    source.addEventListener("log", (e) => {
+      const message: string = JSON.parse((e as MessageEvent).data).message;
+      setLastLine(message);
+      const m = /^▶ (?:Fichier|Élément) [\d/]+ : (.*)$/.exec(message);
+      if (m) setCurrentItem(m[1]);
+    });
     source.onerror = () => source.close();
 
     let socket: WebSocket | null = null;
@@ -115,6 +135,11 @@ export default function RunDock() {
   if (!run || path === `/runs/${run.id}` || path === "/recorder") return null;
 
   const step = findStep(steps, current);
+  const items = run.output?.items ?? [];
+  const total = myRun(run.id)?.total ?? 0;
+  const done = items.length;
+  const failedCount = items.filter((i) => i.status === "failed").length;
+  const current_item = currentItem;
   const close = () => {
     setDismissed(run.id);
     setRun(null);
@@ -153,6 +178,15 @@ export default function RunDock() {
         )}
       </div>
       <div className="dock-body">
+        {total > 0 && (
+          <div className="dock-files">
+            <span className="small"><strong>Fichier {Math.min(done + (finished ? 0 : 1), total)}/{total}</strong>
+              {current_item ? ` · ${current_item}` : ""}</span>
+            <span className="small muted">{finished ? "terminé" : `${Math.max(total - done, 0)} restant(s)`}
+              {failedCount ? ` · ${failedCount} en échec` : ""}</span>
+            <span className="prep-bar"><span style={{ width: `${(done / total) * 100}%` }} /></span>
+          </div>
+        )}
         <div className="small ellipsis"><span className="muted">Step :</span> {step ? sentence(step) : "—"}</div>
         <div className="small muted ellipsis mono">{lastLine}</div>
         <div className="row" style={{ marginTop: 8 }}>
@@ -161,7 +195,7 @@ export default function RunDock() {
             : <button className="sm" onClick={() => api.pauseRun(run.id).then(() => setRun({ ...run, paused: true }))}>Pause</button>)}
           {!finished && <button className="sm danger" onClick={() => api.stopRun(run.id).then(setRun)}>Arrêter</button>}
           <span className="spacer" />
-          {others > 1 && <span className="small muted">{others} runs en cours</span>}
+          {others > 1 && <span className="small muted">{others} de vos runs en cours</span>}
           <Link className="btn sm" href={`/runs/${run.id}`}>Tout voir</Link>
         </div>
       </div>

@@ -166,7 +166,7 @@ export default function FlowEditorPage() {
 
       {filesOpen && flow && (
         <FilesLauncher flow={flow} onClose={() => setFilesOpen(false)}
-                       onStarted={(r) => { setFilesOpen(false); announceRun(r); }} />
+                       onStarted={(r, total) => { setFilesOpen(false); announceRun(r, total); }} />
       )}
 
       {runVars && (

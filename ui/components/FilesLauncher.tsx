@@ -3,6 +3,8 @@
 import { AlertTriangle, CheckCircle2, FolderOpen, Upload, X } from "lucide-react";
 import { useMemo, useRef, useState } from "react";
 
+import { rememberedFolders, rememberFolders } from "@/lib/myRuns";
+
 import { api, uploadFlowFiles, type UploadedFile } from "@/lib/api";
 import { groupByFolder, lastSegment, type FolderGroup } from "@/lib/files";
 import { previewTemplate } from "@/lib/steps";
@@ -18,7 +20,7 @@ const DEFAULT_EXT = [".xlsx", ".xls", ".xlsm", ".xlsb", ".csv"];
 export default function FilesLauncher({ flow, onClose, onStarted }: {
   flow: Flow;
   onClose: () => void;
-  onStarted: (run: Run) => void;
+  onStarted: (run: Run, total: number) => void;
 }) {
   const input = flow.definition.fileInput!;
   const vars = Object.fromEntries(Object.entries(flow.definition.variables ?? {}).map(([k, v]) => [k, String(v)]));
@@ -43,7 +45,9 @@ export default function FilesLauncher({ flow, onClose, onStarted }: {
     const res = groupByFolder(files, input.folders ?? [], extensions);
     setRoot(res.root);
     setGroups(res.groups);
-    setChecked(Object.fromEntries(res.groups.map((g) => [g.name, !!g.wanted && !g.missing])));
+    // Sur ce PC, on reprend les sous-dossiers choisis la dernière fois.
+    const saved = rememberedFolders(flow.id);
+    setChecked(Object.fromEntries(res.groups.map((g) => [g.name, !g.missing && (saved && g.name in saved ? saved[g.name] : !!g.wanted)])));
     setUploaded(null);
     setError("");
   };
@@ -72,7 +76,8 @@ export default function FilesLauncher({ flow, onClose, onStarted }: {
     setStarting(true);
     try {
       const ids = uploaded.files.filter((f) => keep[f.id]).map((f) => f.id);
-      onStarted(await api.startRunWithFiles(flow.id, uploaded.batchId, ids));
+      rememberFolders(flow.id, checked);
+      onStarted(await api.startRunWithFiles(flow.id, uploaded.batchId, ids), ids.length);
     } catch (e) {
       setError((e as Error).message);
       setStarting(false);

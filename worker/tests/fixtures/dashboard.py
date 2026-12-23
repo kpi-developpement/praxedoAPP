@@ -6,10 +6,11 @@ from __future__ import annotations
 import datetime as dt
 from pathlib import Path
 
-from fastapi import FastAPI, File, UploadFile
+from fastapi import FastAPI, File, Header, UploadFile
 from fastapi.responses import HTMLResponse, JSONResponse
 
 received: list[str] = []
+received_by: list[tuple[str, str]] = []  # (identifiant connecté, fichier)
 
 LOGIN = """<!doctype html><html lang="fr"><head><meta charset="utf-8"><title>MIG Dashboard</title></head><body>
 <form id="f"><input type="text" autocomplete="username" placeholder="Votre identifiant">
@@ -17,7 +18,8 @@ LOGIN = """<!doctype html><html lang="fr"><head><meta charset="utf-8"><title>MIG
 <button type="submit">Connexion</button></form>
 <script>document.getElementById('f').addEventListener('submit', (e) => { e.preventDefault();
  if (document.querySelector('[type=password]').value !== 'pw') return;
- sessionStorage.setItem('ok', '1'); setTimeout(() => location.href = '/app', 300); });</script></body></html>"""
+ sessionStorage.setItem('ok', '1');
+ sessionStorage.setItem('user', document.querySelector('[autocomplete=username]').value); setTimeout(() => location.href = '/app', 300); });</script></body></html>"""
 
 APP = """<!doctype html><html lang="fr"><head><meta charset="utf-8"><title>MIG Dashboard - Accueil</title></head><body>
 <nav><a class="sb-item"><span class="sb-label">Accueil</span></a>
@@ -34,7 +36,7 @@ document.getElementById('z').addEventListener('click', () => {
   document.getElementById('pick').onclick = () => input.click();
   input.onchange = async () => {
     const fd = new FormData(); fd.append('file', input.files[0]);
-    const res = await fetch('/upload', { method: 'POST', body: fd });
+    const res = await fetch('/upload', { method: 'POST', body: fd, headers: { 'X-User': sessionStorage.getItem('user') || '' } });
     document.getElementById('msg').textContent = res.ok
       ? 'Fichier « ' + input.files[0].name + ' » importé avec succès'
       : 'Erreur : fichier refusé';
@@ -56,8 +58,9 @@ def home():
 
 
 @app.post("/upload")
-async def upload(file: UploadFile = File(...)):
+async def upload(file: UploadFile = File(...), x_user: str = Header(default="")):
     received.append(file.filename or "")
+    received_by.append((x_user, file.filename or ""))
     if "refuse" in (file.filename or ""):
         return JSONResponse({"error": "refusé"}, status_code=422)
     return {"ok": True}

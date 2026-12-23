@@ -3,6 +3,7 @@ from __future__ import annotations
 
 import asyncio
 import logging
+import os
 import re
 from contextlib import asynccontextmanager
 from pathlib import Path
@@ -75,7 +76,11 @@ class BrowserManager:
             yield page
             if save_session and state:
                 state.parent.mkdir(parents=True, exist_ok=True)
-                await context.storage_state(path=str(state))
+                # Deux runs du même flow peuvent finir en même temps : on écrit à côté puis on remplace,
+                # pour qu'aucun run ne lise une session à moitié écrite.
+                tmp = state.with_suffix(f".{id(context)}.tmp")
+                await context.storage_state(path=str(tmp))
+                os.replace(tmp, state)
         finally:
             await context.close()
 
