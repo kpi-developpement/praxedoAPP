@@ -10,12 +10,30 @@
       "messageSucces": "",
       "dossierPrincipal": "C:\\Users\\Zouheir.BELHOUJI\\OneDrive - KYNTUS\\base donnée BI partagé"
     },
-    "secrets": ["motDePasse"],
+    "secrets": [
+      "motDePasse"
+    ],
     "fileInput": {
       "variable": "fichiers",
       "rootHint": "{{dossierPrincipal}}",
-      "folders": ["Perf global", "perf rang", "SAV", "taux de report", "taux transfo", "CQ GP", "P1-P2", "Délai REE & audit", "Délai"],
-      "extensions": [".xlsx", ".xls", ".xlsm", ".xlsb", ".csv"]
+      "folders": [
+        "Perf global",
+        "perf rang",
+        "SAV",
+        "taux de report",
+        "taux transfo",
+        "CQ GP",
+        "P1-P2",
+        "Délai REE & audit",
+        "Délai"
+      ],
+      "extensions": [
+        ".xlsx",
+        ".xls",
+        ".xlsm",
+        ".xlsb",
+        ".csv"
+      ]
     },
     "settings": {
       "defaultDelayMs": 600,
@@ -24,30 +42,92 @@
       "notifyOnFailure": true,
       "notifyOnFinish": true,
       "recordVideo": true,
-      "allowInvalidCertHosts": ["mig-dashboard.kyntus.fr"]
+      "allowInvalidCertHosts": [
+        "mig-dashboard.kyntus.fr"
+      ],
+      "uploadWaitMs": 300000
     },
     "errorRules": [],
     "steps": [
-      {"id": "login-user", "type": "type", "label": "Identifiant",
-       "selector": "input[autocomplete=\"username\"], input[placeholder=\"Votre identifiant\"]", "value": "{{identifiant}}"},
-      {"id": "login-pass", "type": "type", "label": "Mot de passe",
-       "selector": "input[type=\"password\"]", "value": "{{motDePasse}}"},
-      {"id": "login-enter", "type": "press", "label": "Se connecter (Entrée)",
-       "selector": "input[type=\"password\"]", "key": "Enter"},
-      {"id": "wait-menu", "type": "waitFor", "label": "Attendre le menu « Données Zouheir »",
-       "selector": "span.sb-label:text-is(\"Données Zouheir\")"},
-      {"id": "files", "type": "loop", "mode": "data", "source": "fichiers", "label": "Pour chaque fichier Excel",
-       "maxIterations": 1000, "continueOnError": true, "resultDataset": "résultats",
-       "itemLabel": "{{item.dossier}} / {{item.nom}}",
-       "steps": [
-         {"id": "open-menu", "type": "click", "label": "Données Zouheir",
-          "selector": "span.sb-label:text-is(\"Données Zouheir\")"},
-         {"id": "send-file", "type": "upload", "label": "Choisir un fichier",
-          "selector": "button.btn-primary:has-text(\"Choisir un fichier\")", "value": "{{item.chemin}}"},
-         {"id": "check", "type": "waitFor", "label": "Attendre le message de réussite du site",
-          "selector": "{{messageSucces}}", "itemCheck": true},
-         {"id": "reload", "type": "refresh", "label": "Actualiser la page"}
-       ]}
+      {
+        "id": "login-user",
+        "type": "type",
+        "label": "Identifiant",
+        "selector": "input[autocomplete=\"username\"], input[placeholder=\"Votre identifiant\"]",
+        "value": "{{identifiant}}"
+      },
+      {
+        "id": "login-pass",
+        "type": "type",
+        "label": "Mot de passe",
+        "selector": "input[type=\"password\"]",
+        "value": "{{motDePasse}}"
+      },
+      {
+        "id": "login-enter",
+        "type": "press",
+        "label": "Se connecter (Entrée)",
+        "selector": "input[type=\"password\"]",
+        "key": "Enter"
+      },
+      {
+        "id": "wait-menu",
+        "type": "waitFor",
+        "label": "Attendre le menu « Données Zouheir »",
+        "selector": "span.sb-label:text-is(\"Données Zouheir\")"
+      },
+      {
+        "id": "files",
+        "type": "loop",
+        "mode": "data",
+        "source": "fichiers",
+        "label": "Pour chaque fichier Excel",
+        "maxIterations": 1000,
+        "continueOnError": true,
+        "resultDataset": "résultats",
+        "itemLabel": "{{item.dossier}} / {{item.nom}}",
+        "steps": [
+          {
+            "id": "open-menu",
+            "type": "click",
+            "label": "Données Zouheir",
+            "selector": "span.sb-label:text-is(\"Données Zouheir\")"
+          },
+          {
+            "id": "send-file",
+            "type": "upload",
+            "label": "Choisir un fichier",
+            "selector": "button.btn-primary:has-text(\"Choisir un fichier\")",
+            "value": "{{item.chemin}}"
+          },
+          {
+            "id": "check",
+            "type": "waitFor",
+            "label": "Attendre le message de réussite du site",
+            "selector": "{{messageSucces}}",
+            "itemCheck": true
+          },
+          {
+            "id": "reload",
+            "type": "refresh",
+            "label": "Actualiser la page"
+          }
+        ]
+      }
+    ],
+    "variableLabels": {
+      "identifiant": "Identifiant",
+      "motDePasse": "Mot de passe",
+      "messageSucces": "Message de réussite du site",
+      "dossierPrincipal": "Dossier principal"
+    },
+    "variableHelp": {
+      "identifiant": "Votre identifiant de connexion à mig-dashboard.",
+      "motDePasse": "Enregistré chiffré, jamais affiché ni copié dans les runs.",
+      "messageSucces": "Le texte que le site affiche quand un fichier est bien importé (ex : importé avec succès). Peut rester vide au premier essai : le robot suit alors la réponse du site, et vous proposera ce message après un fichier réussi."
+    },
+    "optionalVariables": [
+      "messageSucces"
     ]
   }
 }

@@ -66,6 +66,8 @@ class RunContext:
     items: list[dict] = field(default_factory=list)          # résultat de chaque élément (fichier...) d'une boucle
     item_check: Any = None                                   # None / True (prouvé) / "missing" (pas de signe défini)
     item_sent: bool = False                                  # un fichier a été donné au site pendant ce tour
+    item_label: str = ""
+    upload_verdict: Any = None                               # (statut, détail, message du site, code HTTP)
     healed: dict[str, str] = field(default_factory=dict)     # step.id -> sélecteur réparé pendant ce run
     heals: list[dict] = field(default_factory=list)          # réparations, proposées ensuite pour mettre le flow à jour
 
@@ -81,6 +83,50 @@ class RunContext:
 
     def r(self, text: str | None) -> str | None:
         return render(text, self.scope())
+
+
+ERROR_WORDS = ("erreur", "error", "échec", "echec", "refus", "invalide", "invalid", "impossible", "failed",
+               "rejet", "non autoris", "interdit", "forbidden", "exception")
+SUCCESS_WORDS = ("succès", "succes", "success", "importé", "importe ", "réussi", "reussi", "enregistré",
+                 "terminé", "chargé", "uploaded", "ajouté", "traité", "intégré")
+
+
+def judge_upload(res: dict | None) -> tuple[str, str, str, int] | None:
+    """Ce que le site a répondu à l'envoi d'un fichier : accepted / refused / unknown, avec la preuve.
+    Rien n'est compté comme reçu sans un signe : réponse 2xx du serveur ou message de réussite."""
+    if res is None:
+        return None
+    message = (res.get("message") or "").strip()
+    low = message.lower()
+    reqs = res.get("requests") or []
+    for r in reqs:
+        if r.get("failed"):
+            return ("refused", f"L'envoi a échoué côté réseau ({r['failed']})", message, 0)
+        if r.get("status", 0) >= 400:
+            body = " ".join((r.get("body") or "").split())[:200]
+            text = f"Refusé par le serveur (réponse {r['status']})" + (f" : {body}" if body else "")
+            if message:
+                text += f" · message du site : « {message[:200]} »"
+            return ("refused", text, message, r["status"])
+    if message and any(w in low for w in ERROR_WORDS):
+        return ("refused", f"Le site affiche : « {message[:250]} »", message, (reqs[-1].get("status", 0) if reqs else 0))
+    ok = [r for r in reqs if 200 <= r.get("status", 0) < 300]
+    for r in ok:
+        body = (r.get("body") or "").lower()
+        if '"success":false' in body.replace(" ", "") or '"error"' in body:
+            return ("refused", f"Le serveur a répondu {r['status']} mais signale une erreur : "
+                               f"{' '.join((r.get('body') or '').split())[:200]}", message, r["status"])
+    if res.get("timedOut"):
+        return ("unknown", f"Le site n'a pas fini de répondre après {res.get('waitedMs', 0) // 1000} s : à vérifier sur le site",
+                message, 0)
+    if ok:
+        text = f"Reçu par le site (réponse {ok[-1]['status']} du serveur)"
+        if message:
+            text += f" · « {message[:200]} »"
+        return ("accepted", text, message, ok[-1]["status"])
+    if message and any(w in low for w in SUCCESS_WORDS):
+        return ("accepted", f"Le site affiche : « {message[:200]} »", message, 0)
+    return ("unknown", "Aucune réponse du site ni message après l'envoi : à vérifier sur le site", message, 0)
 
 
 class Engine:
@@ -278,15 +324,20 @@ class Engine:
         # Un élément par tour (ex : un fichier) : on note son résultat, et un échec ne bloque pas les suivants.
         label = ctx.r(step.itemLabel) if step.itemLabel else (str(item.get("nom")) if isinstance(item, dict) and item.get("nom")
                                                               else f"Élément {index + 1}")
-        ctx.item_check, ctx.item_sent = None, False
+        ctx.item_check, ctx.item_sent, ctx.upload_verdict, ctx.item_label = None, False, None, label
         total = extra.get("total")
         # Repère lu par le panneau en direct : sur quel élément on est, et combien il en reste.
         await self.log("info", f"▶ Fichier {index + 1}/{total} : {label}" if total else f"▶ Élément {index + 1} : {label}", step)
         started = time.monotonic()
         try:
             await self.exec_steps(step.steps)
+            verdict = ctx.upload_verdict
             if ctx.item_check is True:
                 status, detail = "ok", "Réussi (le site l'a confirmé)"
+            elif verdict and verdict[0] == "accepted":
+                status, detail = "ok", verdict[1]
+            elif verdict and verdict[0] == "unknown":
+                status, detail = "unconfirmed", verdict[1]
             else:
                 status = "unconfirmed"
                 detail = ("Envoyé, mais aucun message de réussite n'est défini : à vérifier sur le site"
@@ -305,6 +356,11 @@ class Engine:
                 pass
         record = {"element": label, "status": status, "detail": detail,
                   "ms": int((time.monotonic() - started) * 1000)}
+        if ctx.upload_verdict:
+            if ctx.upload_verdict[2]:
+                record["siteMessage"] = ctx.upload_verdict[2]
+            if ctx.upload_verdict[3]:
+                record["http"] = ctx.upload_verdict[3]
         if isinstance(item, dict):
             for k in ("id", "nom", "dossier", "sha256"):
                 if k in item:
@@ -313,7 +369,8 @@ class Engine:
         if step.resultDataset:
             ctx.datasets.setdefault(step.resultDataset, []).append({
                 "Élément": label, "Résultat": {"ok": "Réussi", "unconfirmed": "À vérifier", "failed": "Échec"}[status],
-                "Détail": detail})
+                "Détail": detail, "Message du site": record.get("siteMessage", ""),
+                "Réponse du serveur": str(record.get("http", ""))})
         level = {"ok": "success", "unconfirmed": "warn", "failed": "error"}[status]
         await self.log(level, f"{label} : {record['detail']}", step)
         await self.send_data()
@@ -450,7 +507,7 @@ class Engine:
                 raise
             except StepError as err:
                 err_kind = err.kind
-                if err.kind in ("not_found", "timeout") and not heal_tried:
+                if err.kind in ("not_found", "timeout") and not heal_tried and not (step.type == "upload" and self.ctx.item_sent):
                     heal_tried = True
                     if await self.heal(step, err):
                         continue
@@ -501,6 +558,11 @@ class Engine:
 
     async def handle_error(self, step: Step, err: StepError, attempts: int) -> Decision:
         """Moniteur d'erreurs : décide retry / skip / stop et applique la réaction (notif, refresh...)."""
+        if step.type == "upload" and self.ctx.item_sent:
+            # Le fichier est déjà parti vers le site : jamais de nouvel essai automatique (pas de double envoi).
+            # La capture a déjà été prise avant toute actualisation.
+            await self.log("error", f"✗ {self.describe(step)} : {err.message} (pas de nouvel envoi automatique)", step)
+            return Decision("stop", err.message)
         shot = await self.ctx.driver.screenshot() if self.settings.screenshotOnError else None
         await self.log("error", f"✗ {self.describe(step)} : [{err.kind}] {err.message}", step, shot)
         timeout = self.timeout_of(step)
@@ -605,9 +667,21 @@ class Engine:
             path = r(step.value) or ""
             if not path or not os.path.isfile(path):
                 raise StepError("assertion", f"Fichier introuvable sur le worker : {os.path.basename(path) or '(vide)'}")
-            await d.upload(sel, path, timeout)
+            wait = max(int(self.settings.uploadWaitMs or 0), 0)
+            name = os.path.basename(path)
+            await self.log("info", f"Envoi de « {name} » : j'attends la réponse du site (max {wait // 1000} s)", step)
+            res = await d.upload(sel, path, timeout, wait)
             ctx.item_sent = True
-            return os.path.basename(path)
+            verdict = judge_upload(res)
+            ctx.upload_verdict = verdict
+            if verdict and verdict[0] != "accepted":
+                # Capture AVANT d'actualiser la page, pour voir ce que le site affichait.
+                shot = await d.screenshot()
+                who = ctx.item_label or name
+                await self.log("error" if verdict[0] == "refused" else "warn", f"« {who} » : {verdict[1]}", step, screenshot=shot)
+                if verdict[0] == "refused":
+                    raise StepError("assertion", verdict[1])
+            return f"{name} : {verdict[1]}" if verdict else name
         elif t == "refresh":
             await d.reload(timeout)
         elif t == "extract":

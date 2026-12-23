@@ -4,11 +4,14 @@ import { MousePointerClick, Plus } from "lucide-react";
 import { useState, type ReactNode } from "react";
 
 import { GROUP_COLORS, SPEC_BY_TYPE, cloneStep, moveItem, sentence, type FieldSpec } from "@/lib/steps";
+import { isStoredSecret } from "@/lib/secrets";
+import { isSecretVariable, variableHelp, variableLabel, variablesIn } from "@/lib/variables";
 import type { Step } from "@/lib/types";
 
 import AddStepMenu from "./AddStepMenu";
 import ClickShot from "./ClickShot";
 import ConditionEditor from "./ConditionEditor";
+import { useEditor } from "./EditorContext";
 import KeyValueEditor from "./KeyValueEditor";
 import SelectorField from "./SelectorField";
 
@@ -181,6 +184,37 @@ function num(v: string): number | undefined {
   return Number.isFinite(n) ? n : undefined;
 }
 
+/**
+ * « Saisir {{identifiant}} » : la valeur de la variable se remplit ici, sans passer par l'onglet Variables.
+ * Un mot de passe s'affiche masqué et reste enregistré chiffré.
+ */
+function VariableValues({ text }: { text?: string }) {
+  const { def, setVariable } = useEditor();
+  const names = variablesIn(text);
+  if (!def || !setVariable || !names.length) return null;
+  return (
+    <>
+      {names.map((n) => {
+        const secret = isSecretVariable(n, def);
+        const current = String(def.variables?.[n] ?? "");
+        const stored = isStoredSecret(current);
+        return (
+          <label key={n} className="field var-value">
+            <span>{variableLabel(n, def)} <span className="muted small">(valeur utilisée au lancement)</span></span>
+            <input type={secret ? "password" : "text"} autoComplete={secret ? "new-password" : "off"}
+                   placeholder={stored ? "déjà enregistré (laisser vide pour garder)" : secret ? "mot de passe" : "à remplir"}
+                   value={stored ? "" : current}
+                   onChange={(e) => setVariable(n, e.target.value === "" && stored ? current : e.target.value)} />
+            {variableHelp(n, def)
+              ? <span className="help">{variableHelp(n, def)}</span>
+              : secret && <span className="help">Enregistré chiffré, jamais affiché ni copié dans les runs.</span>}
+          </label>
+        );
+      })}
+    </>
+  );
+}
+
 function Field({ spec, step, set }: { spec: FieldSpec; step: Step; set: (p: Partial<Step>) => void }) {
   const value = step[spec.key];
   const key = spec.key;
@@ -245,11 +279,14 @@ function Field({ spec, step, set }: { spec: FieldSpec; step: Step; set: (p: Part
       );
     default:
       return (
-        <label className={`field ${spec.kind === "url" ? "wide" : ""}`}><span>{spec.label}</span>
-          <input className={spec.kind === "url" ? "mono" : ""} placeholder={spec.placeholder}
-                 value={(value as string) ?? ""} onChange={(e) => set({ [key]: e.target.value } as Partial<Step>)} />
-          {spec.help && <span className="help">{spec.help}</span>}
-        </label>
+        <>
+          <label className={`field ${spec.kind === "url" ? "wide" : ""}`}><span>{spec.label}</span>
+            <input className={spec.kind === "url" ? "mono" : ""} placeholder={spec.placeholder}
+                   value={(value as string) ?? ""} onChange={(e) => set({ [key]: e.target.value } as Partial<Step>)} />
+            {spec.help && <span className="help">{spec.help}</span>}
+          </label>
+          <VariableValues text={value as string | undefined} />
+        </>
       );
   }
 }

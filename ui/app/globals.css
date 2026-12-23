@@ -659,3 +659,12 @@ button.lg, .btn.lg { padding: 11px 18px; font-size: 14.5px; border-radius: 12px;
 .seg { display: inline-flex; padding: 3px; border-radius: 999px; background: rgba(0,0,0,.05); gap: 2px; }
 .seg button { border: 0; background: transparent; padding: 5px 12px; border-radius: 999px; font-size: 13px; box-shadow: none; }
 .seg button.on { background: #fff; box-shadow: 0 1px 3px rgba(0,0,0,.12); font-weight: 600; }
+
+/* ---- Connexion au lancement, valeurs des variables, rapport des fichiers ---- */
+.launch-vars { display: flex; flex-direction: column; gap: 8px; }
+.launch-grid { display: grid; grid-template-columns: repeat(auto-fit, minmax(220px, 1fr)); gap: 10px; }
+.field.var-value { border-left: 3px solid var(--accent, #4f46e5); padding-left: 10px; }
+.suggest-box { margin: 6px 0 10px; padding: 10px 12px; border-radius: 10px; background: rgba(16, 185, 129, .08); border: 1px solid rgba(16, 185, 129, .25); }
+.item-shot { width: 120px; height: 72px; object-fit: cover; object-position: top; border-radius: 6px; border: 1px solid rgba(0,0,0,.1); transition: transform .15s ease; }
+.item-shot:hover { transform: scale(1.04); }
+.items-table thead th { text-align: left; font-size: 12px; font-weight: 600; opacity: .7; padding: 4px 6px; }

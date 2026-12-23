@@ -1,8 +1,11 @@
 """Imitation locale de mig-dashboard pour les tests : HTTPS avec un certificat EXPIRÉ, connexion,
 menu « Données Zouheir », bouton « Choisir un fichier » qui ouvre la fenêtre de choix de fichier.
-Un fichier dont le nom contient « refuse » est rejeté par le site."""
+Selon le nom du fichier : « refuse » = rejeté (422 + message), « erreur500 » = erreur serveur,
+« lent » = envoi lent avec un indicateur de chargement, « muet » = accepté (200) sans aucun message,
+« local » = le site ne fait aucune requête et n'affiche rien."""
 from __future__ import annotations
 
+import asyncio
 import datetime as dt
 from pathlib import Path
 
@@ -35,11 +38,14 @@ document.getElementById('z').addEventListener('click', () => {
   const input = document.getElementById('file');
   document.getElementById('pick').onclick = () => input.click();
   input.onchange = async () => {
+    const name = input.files[0].name;
+    if (name.includes('local')) return;
     const fd = new FormData(); fd.append('file', input.files[0]);
+    document.getElementById('msg').innerHTML = '<span class="spinner">Envoi en cours…</span>';
     const res = await fetch('/upload', { method: 'POST', body: fd, headers: { 'X-User': sessionStorage.getItem('user') || '' } });
-    document.getElementById('msg').textContent = res.ok
-      ? 'Fichier « ' + input.files[0].name + ' » importé avec succès'
-      : 'Erreur : fichier refusé';
+    document.getElementById('msg').textContent = !res.ok
+      ? (res.status === 422 ? 'Erreur : fichier refusé' : '')
+      : (name.includes('muet') ? '' : 'Fichier « ' + name + ' » importé avec succès');
   };
 });
 </script></body></html>"""
@@ -59,9 +65,15 @@ def home():
 
 @app.post("/upload")
 async def upload(file: UploadFile = File(...), x_user: str = Header(default="")):
-    received.append(file.filename or "")
-    received_by.append((x_user, file.filename or ""))
-    if "refuse" in (file.filename or ""):
+    name = file.filename or ""
+    if "lent" in name:
+        await asyncio.sleep(4)
+    await file.read()
+    received.append(name)
+    received_by.append((x_user, name))
+    if "erreur500" in name:
+        return JSONResponse({"detail": "Internal Server Error: base indisponible"}, status_code=500)
+    if "refuse" in name:
         return JSONResponse({"error": "refusé"}, status_code=422)
     return {"ok": True}
 

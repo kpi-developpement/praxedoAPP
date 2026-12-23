@@ -7,6 +7,7 @@ import { useCallback, useEffect, useMemo, useState } from "react";
 import { EditorContext } from "@/components/EditorContext";
 import { announceRun } from "@/components/RunDock";
 import FilesLauncher from "@/components/FilesLauncher";
+import LaunchVariables, { launchFields, launchReady, mergedVariables } from "@/components/LaunchVariables";
 import KeyValueEditor from "@/components/KeyValueEditor";
 import RulesEditor from "@/components/RulesEditor";
 import ScannerPanel from "@/components/ScannerPanel";
@@ -42,6 +43,8 @@ export default function FlowEditorPage() {
   const [json, setJson] = useState("");
   const [runs, setRuns] = useState<Run[]>([]);
   const [runVars, setRunVars] = useState<Record<string, string> | null>(null);
+  const [rememberVars, setRememberVars] = useState(true);
+  const [retryRunId, setRetryRunId] = useState<number | undefined>(undefined);
   const [filesOpen, setFilesOpen] = useState(false);
   const [selectorRequest, setSelectorRequest] =
     useState<{ selector: string; nonce: number; apply?: (selector: string) => void }>();
@@ -118,14 +121,21 @@ export default function FlowEditorPage() {
 
   useEffect(() => {
     // arrivée depuis « Lancer » sur l'accueil pour un flow qui prend des fichiers
-    if (flow?.definition.fileInput && new URLSearchParams(window.location.search).get("launch") === "1") setFilesOpen(true);
+    const q = new URLSearchParams(window.location.search);
+    if (flow?.definition.fileInput && q.get("launch") === "1") {
+      if (q.get("retry")) setRetryRunId(Number(q.get("retry")));
+      setFilesOpen(true);
+    }
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [flow?.id]);
 
   const editorApi = useMemo(() => ({
     testSelector: (selector: string, apply?: (selector: string) => void) =>
       setSelectorRequest({ selector, nonce: Date.now(), apply }),
-  }), []);
+    def: flow?.definition,
+    setVariable: (name: string, value: string) =>
+      setFlow((f) => (f ? { ...f, definition: { ...f.definition, variables: { ...(f.definition.variables ?? {}), [name]: value } } } : f)),
+  }), [flow?.definition]);
 
   if (!flow) return <div className="empty">Chargement…</div>;
   const def = flow.definition;
@@ -157,26 +167,40 @@ export default function FlowEditorPage() {
                     // flow qui prend des fichiers : choix du dossier et des sous-dossiers d'abord
                     if (dirty && !(await save())) return;
                     setFilesOpen(true);
-                  } else if (Object.keys(vars).length) setRunVars({ ...(vars as Record<string, string>) });
-                  else run();
+                  } else if (launchFields(def).required.length || launchFields(def).optional.length) {
+                    setRunVars({});
+                  } else run();
                 }}>
           Lancer
         </button>
       </div>
 
       {filesOpen && flow && (
-        <FilesLauncher flow={flow} onClose={() => setFilesOpen(false)}
+        <FilesLauncher flow={flow} onClose={() => setFilesOpen(false)} retryRunId={retryRunId}
+                       onFlowSaved={(f) => { f.definition = normalize(f.definition); setFlow(f); setSaved(JSON.stringify(f)); }}
                        onStarted={(r, total) => { setFilesOpen(false); announceRun(r, total); }} />
       )}
 
       {runVars && (
         <div className="card" style={{ marginBottom: 16 }}>
-          <h2>Variables pour ce run</h2>
-          <p className="help">Les valeurs changées ici ne servent que pour ce run.</p>
-          <KeyValueEditor value={runVars} onChange={setRunVars} secret={(n) => isSecretName(n, def.secrets)} />
+          <LaunchVariables def={def} value={{ values: runVars, remember: rememberVars }}
+                           onChange={(v) => { setRunVars(v.values); setRememberVars(v.remember); }} />
           <div className="row end" style={{ marginTop: 12 }}>
             <button onClick={() => setRunVars(null)}>Annuler</button>
-            <button className="primary" onClick={() => run(runVars)}>Lancer le run</button>
+            <button className="primary" disabled={!launchReady(def, { values: runVars, remember: rememberVars })}
+                    onClick={async () => {
+                      const given = Object.fromEntries(Object.entries(runVars).filter(([, v]) => v.trim() !== ""));
+                      if (rememberVars && Object.keys(given).length) {
+                        setDef({ variables: mergedVariables(def, { values: runVars, remember: true }) });
+                        const f = await api.saveFlow({ ...flow, definition: { ...def, variables: mergedVariables(def, { values: runVars, remember: true }) } })
+                          .catch((e) => { toast.show((e as Error).message, true); return null; });
+                        if (!f) return;
+                        f.definition = normalize(f.definition);
+                        setFlow(f);
+                        setSaved(JSON.stringify(f));
+                      }
+                      run(given);
+                    }}>Lancer le run</button>
           </div>
         </div>
       )}

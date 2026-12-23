@@ -13,6 +13,11 @@ export default function SettingsEditor({ value, onChange }: { value: FlowSetting
       <label className="field"><span>Timeout par défaut d'un step (ms)</span>
         <input type="number" min={500} value={value.stepTimeoutMs ?? 10000} onChange={(e) => set({ stepTimeoutMs: n(e.target.value) })} />
       </label>
+      <label className="field"><span>Attente max après l&apos;envoi d&apos;un fichier (secondes)</span>
+        <input type="number" min={5} value={Math.round((value.uploadWaitMs ?? 180000) / 1000)}
+               onChange={(e) => set({ uploadWaitMs: (n(e.target.value) ?? 180) * 1000 })} />
+        <span className="help">Le robot attend la réponse du site avant d&apos;actualiser. Augmentez pour les gros fichiers.</span>
+      </label>
       <label className="field"><span>Largeur de la fenêtre</span>
         <input type="number" value={value.viewportWidth ?? 1366} onChange={(e) => set({ viewportWidth: n(e.target.value) })} />
       </label>

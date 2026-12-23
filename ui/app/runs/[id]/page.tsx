@@ -8,6 +8,7 @@ import RunSteps, { type StepStatus } from "@/components/RunSteps";
 import { useToast } from "@/components/useToast";
 import { api, csvUrl, runLiveUrl, runVideoUrl, screenshotUrl, streamUrl } from "@/lib/api";
 import { applyHeals, sentence } from "@/lib/steps";
+import { successMessageFrom } from "@/lib/variables";
 import type { Flow, Run, RunLog, Step } from "@/lib/types";
 
 const STATUS_LABEL: Record<Run["status"], string> = {
@@ -166,6 +167,30 @@ export default function RunPage() {
   const activeDataset = dataset || names[0];
   const rows = datasets[activeDataset] ?? [];
   const headers = Array.from(new Set(rows.flatMap((r) => Object.keys(r))));
+  // Capture de chaque fichier en échec / à vérifier : prise avant l'actualisation, entre son repère « ▶ » et le suivant.
+  const itemShots = useMemo(() => {
+    const map: Record<string, string> = {};
+    let currentItem: string | null = null;
+    for (const l of logs) {
+      const m = /^▶ (?:Fichier|Élément) [\d/]+ : (.*)$/.exec(l.message);
+      if (m) { currentItem = m[1]; continue; }
+      if (currentItem && l.screenshot) map[currentItem] = l.screenshot;
+    }
+    return map;
+  }, [logs]);
+  const notOk = items.filter((i) => i.status !== "ok");
+  const reportName = names.find((n) => (datasets[n][0] && "Résultat" in datasets[n][0])) ?? null;
+  const currentSuccess = String(flow?.definition.variables?.messageSucces ?? "");
+  const suggestion = useMemo(() => {
+    if (currentSuccess.trim()) return "";
+    const it = items.find((i) => i.status === "ok" && i.siteMessage);
+    return it ? successMessageFrom(it.siteMessage!, it.nom) : "";
+  }, [items, currentSuccess]);
+  const useSuggestion = () => {
+    if (!flow || !suggestion) return;
+    const def = { ...flow.definition, variables: { ...(flow.definition.variables ?? {}), messageSucces: `text=${suggestion}` } };
+    act(() => api.saveFlow({ ...flow, definition: def }).then((f) => { setFlow(f); toast.show("Message de réussite enregistré dans le flow"); }));
+  };
   const visibleLogs = onlyProblems ? logs.filter((l) => l.level !== "info") : logs;
   const totalRows = names.reduce((n, k) => n + datasets[k].length, 0);
   const statusClass = paused && !finished ? "STOPPED" : run?.status;
@@ -188,7 +213,7 @@ export default function RunPage() {
         {run && finished && (
           flow?.definition.fileInput
             // flow avec fichiers : on rechoisit les fichiers (ceux déjà envoyés seront signalés)
-            ? <button className="primary" onClick={() => router.push(`/flows/${run.flowId}?launch=1`)}>Relancer</button>
+            ? <button className={notOk.length ? "" : "primary"} onClick={() => router.push(`/flows/${run.flowId}?launch=1`)}>Relancer</button>
             : <button className="primary" onClick={() => act(() => api.startRun(run.flowId, run.variables as Record<string, string>)
                 .then((r) => router.push(`/runs/${r.id}`)))}>Relancer</button>
         )}
@@ -218,13 +243,40 @@ export default function RunPage() {
                   <strong>{itemCount("ok")} réussi(s)</strong> · <strong>{itemCount("unconfirmed")} à vérifier</strong> ·{" "}
                   <strong>{itemCount("failed")} en échec</strong> sur {items.length}
                 </div>
+                <div className="row" style={{ margin: "8px 0" }}>
+                  {notOk.length > 0 && flow?.definition.fileInput && (
+                    <button className="sm primary" onClick={() => router.push(`/flows/${run.flowId}?launch=1&retry=${runId}`)}>
+                      Relancer les {notOk.length} fichier(s) non passés
+                    </button>
+                  )}
+                  {reportName && <a className="btn sm" href={csvUrl(runId, reportName)}>Exporter le rapport (Excel / CSV)</a>}
+                </div>
+                {suggestion && (
+                  <div className="suggest-box small">
+                    Après un fichier réussi, le site a affiché « <strong>{suggestion}</strong> ».
+                    Le garder comme message de réussite ? Les prochains runs vérifieront ce message pour chaque fichier.
+                    <button className="sm" style={{ marginLeft: 8 }} onClick={useSuggestion}>Utiliser ce message</button>
+                  </div>
+                )}
                 <table className="items-table">
+                  <thead><tr><th /><th>Fichier</th><th>Résultat</th><th>Capture</th></tr></thead>
                   <tbody>
                     {items.map((it, i) => (
                       <tr key={i} className={it.status}>
                         <td className="item-state">{it.status === "ok" ? "✓" : it.status === "failed" ? "✗" : "?"}</td>
                         <td>{it.element}</td>
-                        <td className="small muted">{it.detail}</td>
+                        <td className="small">
+                          <div>{it.status === "ok" ? "Passé" : it.status === "failed" ? "Pas passé" : "À vérifier sur le site"}</div>
+                          <div className="muted">{it.detail}</div>
+                        </td>
+                        <td>
+                          {itemShots[it.element] && (
+                            <a href={screenshotUrl(runId, itemShots[it.element])} target="_blank" rel="noreferrer">
+                              {/* eslint-disable-next-line @next/next/no-img-element */}
+                              <img className="item-shot" src={screenshotUrl(runId, itemShots[it.element])} alt={`Capture ${it.element}`} />
+                            </a>
+                          )}
+                        </td>
                       </tr>
                     ))}
                   </tbody>

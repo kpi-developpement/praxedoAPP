@@ -116,6 +116,8 @@ class FlowSettings(BaseModel):
     allowInvalidCertHosts: list[str] = Field(default_factory=list)
     recordVideo: bool = True      # vidéo de chaque run (mots de passe masqués)
     selfHeal: bool = True         # retrouver un élément qui a changé, grâce à l'empreinte enregistrée
+    # Après l'envoi d'un fichier, temps max pour que le site l'ait vraiment reçu (gros fichiers : augmenter).
+    uploadWaitMs: int = 180_000
     viewportWidth: int = 1366
     viewportHeight: int = 768
 

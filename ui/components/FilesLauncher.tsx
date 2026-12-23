@@ -3,6 +3,7 @@
 import { AlertTriangle, CheckCircle2, FolderOpen, Upload, X } from "lucide-react";
 import { useMemo, useRef, useState } from "react";
 
+import LaunchVariables, { launchFields, launchReady, mergedVariables, type LaunchValues } from "@/components/LaunchVariables";
 import { rememberedFolders, rememberFolders } from "@/lib/myRuns";
 
 import { api, uploadFlowFiles, type UploadedFile } from "@/lib/api";
@@ -17,10 +18,14 @@ const DEFAULT_EXT = [".xlsx", ".xls", ".xlsm", ".xlsb", ".csv"];
  * on coche les sous-dossiers, l'app envoie les fichiers au serveur et montre ceux déjà envoyés par un run
  * précédent (décochés), puis lance le run. Les copies sont supprimées du serveur à la fin du run.
  */
-export default function FilesLauncher({ flow, onClose, onStarted }: {
+export default function FilesLauncher({ flow, onClose, onStarted, onFlowSaved, retryRunId }: {
   flow: Flow;
   onClose: () => void;
   onStarted: (run: Run, total: number) => void;
+  /** Le flow a été enregistré (identifiant / mot de passe retenus). */
+  onFlowSaved?: (flow: Flow) => void;
+  /** « Relancer les fichiers en échec » : seuls les fichiers en échec ou à vérifier de ce run restent cochés. */
+  retryRunId?: number;
 }) {
   const input = flow.definition.fileInput!;
   const vars = Object.fromEntries(Object.entries(flow.definition.variables ?? {}).map(([k, v]) => [k, String(v)]));
@@ -36,6 +41,9 @@ export default function FilesLauncher({ flow, onClose, onStarted }: {
   const [keep, setKeep] = useState<Record<string, boolean>>({});
   const [error, setError] = useState("");
   const [starting, setStarting] = useState(false);
+  const [login, setLogin] = useState<LaunchValues>({ values: {}, remember: true });
+  const loginOk = launchReady(flow.definition, login);
+  const hasLogin = launchFields(flow.definition).required.length + launchFields(flow.definition).optional.length > 0;
 
   const onPick = (list: FileList | null) => {
     if (!list || list.length === 0) return;
@@ -63,7 +71,14 @@ export default function FilesLauncher({ flow, onClose, onStarted }: {
       const res = await uploadFlowFiles(flow.id, chosen.map((c) => ({ file: c.file, folder: c.folder })), setProgress);
       setUploaded(res);
       // Déjà envoyé avec succès par un run précédent : décoché, pour ne pas l'injecter deux fois sans le voir.
-      setKeep(Object.fromEntries(res.files.map((f) => [f.id, !f.previous.some((p) => p.status === "ok")])));
+      let retry: Set<string> | null = null;
+      if (retryRunId) {
+        const prev = await api.run(retryRunId).catch(() => null);
+        retry = new Set((prev?.output?.items ?? []).filter((i) => i.status !== "ok").map((i) => `${i.dossier}/${i.nom}`));
+      }
+      setKeep(Object.fromEntries(res.files.map((f) => [f.id, retry
+        ? retry.has(`${f.folder}/${f.name}`)
+        : !f.previous.some((p) => p.status === "ok")])));
     } catch (e) {
       setError((e as Error).message);
     } finally {
@@ -77,7 +92,12 @@ export default function FilesLauncher({ flow, onClose, onStarted }: {
     try {
       const ids = uploaded.files.filter((f) => keep[f.id]).map((f) => f.id);
       rememberFolders(flow.id, checked);
-      onStarted(await api.startRunWithFiles(flow.id, uploaded.batchId, ids), ids.length);
+      const given = Object.fromEntries(Object.entries(login.values).filter(([, v]) => v.trim() !== ""));
+      if (login.remember && Object.keys(given).length) {
+        const saved = await api.saveFlow({ ...flow, definition: { ...flow.definition, variables: mergedVariables(flow.definition, login) } });
+        onFlowSaved?.(saved);
+      }
+      onStarted(await api.startRunWithFiles(flow.id, uploaded.batchId, ids, given), ids.length);
     } catch (e) {
       setError((e as Error).message);
       setStarting(false);
@@ -96,6 +116,19 @@ export default function FilesLauncher({ flow, onClose, onStarted }: {
           <button className="icon ghost" onClick={onClose}><X size={16} /></button>
         </div>
 
+        {hasLogin && (
+          <div className="files-step">
+            <span className="files-n">0</span>
+            <div className="stack" style={{ gap: 6, flex: 1 }}>
+              <LaunchVariables def={flow.definition} value={login} onChange={setLogin} />
+            </div>
+          </div>
+        )}
+        {retryRunId && !uploaded && (
+          <div className="small muted" style={{ margin: "0 0 8px 34px" }}>
+            Relance du run #{retryRunId} : seuls les fichiers en échec ou à vérifier resteront cochés.
+          </div>
+        )}
         {!uploaded && (
           <>
             <div className="files-step">
@@ -183,7 +216,8 @@ export default function FilesLauncher({ flow, onClose, onStarted }: {
               </ol>
               <div className="row">
                 <button onClick={() => setUploaded(null)}>Retour</button>
-                <button className="primary" disabled={!selected || starting} onClick={launch}>
+                <button className="primary" disabled={!selected || starting || !loginOk} onClick={launch}
+                        title={loginOk ? "" : "Remplissez d'abord l'identifiant et le mot de passe"}>
                   {starting ? "Lancement…" : `Lancer avec ${selected} fichier(s)`}
                 </button>
               </div>

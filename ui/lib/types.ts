@@ -107,6 +107,8 @@ export interface FlowSettings {
   webhookUrl?: string;
   viewportWidth?: number;
   viewportHeight?: number;
+  /** Après l'envoi d'un fichier : temps max pour que le site l'ait vraiment reçu (ms). */
+  uploadWaitMs?: number;
 }
 
 export interface FlowDefinition {
@@ -116,6 +118,11 @@ export interface FlowDefinition {
   /** Flow qui prend des fichiers choisis au lancement (un dossier du PC, ses sous-dossiers). */
   fileInput?: FileInput;
   templateId?: string;
+  /** Noms lisibles et explications des variables (ex : motDePasse -> « Mot de passe »). */
+  variableLabels?: Record<string, string>;
+  variableHelp?: Record<string, string>;
+  /** Variables qui peuvent rester vides (ex : message de réussite au premier essai). */
+  optionalVariables?: string[];
   steps: Step[];
   errorRules?: ErrorRule[];
   variables?: Record<string, string>;
@@ -135,6 +142,8 @@ export interface RunItem {
   detail: string;
   nom?: string;
   dossier?: string;
+  siteMessage?: string;
+  http?: number;
   sha256?: string;
   ms?: number;
 }

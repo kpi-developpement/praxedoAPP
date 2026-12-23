@@ -53,6 +53,9 @@ public class TemplateSeeder implements ApplicationRunner {
             }
             String id = tpl.path("templateId").asText();
             Path marker = markers.resolve(id.replaceAll("[^a-zA-Z0-9-]", "_") + ".created");
+            if (!id.isBlank()) {
+                upgradeExisting(id, (ObjectNode) tpl.get("definition"));
+            }
             if (id.isBlank() || Files.exists(marker)) {
                 continue;
             }
@@ -65,6 +68,52 @@ public class TemplateSeeder implements ApplicationRunner {
                 log.info("Flow prêt à l'emploi créé : {}", tpl.path("name").asText(id));
             }
             Files.writeString(marker, "créé");
+        }
+    }
+
+    /** Ajoute aux flows déjà créés depuis ce modèle ce qu'une nouvelle version apporte (noms des champs,
+     *  réglages), sans rien remplacer de ce que l'utilisateur a changé (steps, variables, mots de passe). */
+    void upgradeExisting(String id, ObjectNode template) {
+        for (Flow flow : repository.findAll()) {
+            JsonNode current = flow.getDefinition();
+            if (current == null || !current.isObject() || !id.equals(current.path("templateId").asText(null))) {
+                continue;
+            }
+            ObjectNode def = ((ObjectNode) current).deepCopy();
+            boolean changed = false;
+            for (String key : new String[] {"variableLabels", "variableHelp", "optionalVariables"}) {
+                if (!def.has(key) && template.has(key)) {
+                    def.set(key, template.get(key).deepCopy());
+                    changed = true;
+                }
+            }
+            if (template.path("settings").isObject()) {
+                ObjectNode settings = def.path("settings").isObject() ? (ObjectNode) def.get("settings") : def.putObject("settings");
+                var names = template.get("settings").fieldNames();
+                while (names.hasNext()) {
+                    String k = names.next();
+                    if (!settings.has(k)) {
+                        settings.set(k, template.get("settings").get(k).deepCopy());
+                        changed = true;
+                    }
+                }
+            }
+            if (template.path("variables").isObject()) {
+                ObjectNode vars = def.path("variables").isObject() ? (ObjectNode) def.get("variables") : def.putObject("variables");
+                var names = template.get("variables").fieldNames();
+                while (names.hasNext()) {
+                    String k = names.next();
+                    if (!vars.has(k)) {
+                        vars.set(k, template.get("variables").get(k).deepCopy());
+                        changed = true;
+                    }
+                }
+            }
+            if (changed) {
+                flow.setDefinition(def);
+                repository.save(flow);
+                log.info("Flow « {} » mis à jour depuis son modèle", flow.getName());
+            }
         }
     }
 }

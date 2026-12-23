@@ -549,9 +549,11 @@ def test_file_template_on_dashboard_imitation_with_expired_certificate(tmp_path)
     second.startUrl = "https://127.0.0.1:8768/"
     status2, ctx2, _, _ = asyncio.run(run(second))
     srv2.should_exit = True
-    # même le fichier refusé n'est pas compté réussi : sans signe défini, tout est « à vérifier »
-    assert [i["status"] for i in ctx2.items] == ["unconfirmed", "unconfirmed", "unconfirmed"]
-    assert status2 == "succeeded"
+    # Sans message défini, le bot suit la réponse du site : 200 = reçu, 422 = refusé (jamais compté réussi)
+    assert [i["status"] for i in ctx2.items] == ["ok", "failed", "ok"]
+    assert "422" in ctx2.items[1]["detail"]
+    assert status2 == "failed"
+    assert dashboard.received == ["a.xlsx", "fichier-refuse.xlsx", "données été.xlsx"]  # jamais renvoyé
 
 
 def test_two_people_launch_the_same_file_flow_at_the_same_time(tmp_path):
@@ -620,3 +622,73 @@ def test_two_people_launch_the_same_file_flow_at_the_same_time(tmp_path):
     assert sorted(dashboard.received_by) == sorted([("ouail", "o1.xlsx"), ("ouail", "o2.xlsx"), ("ouail", "o3.xlsx"),
                                                    ("zouheir", "z1.xlsx"), ("zouheir", "z2.xlsx")])
     assert len(c1.datasets["résultats"]) == 3 and len(c2.datasets["résultats"]) == 2
+
+
+
+def test_upload_waits_for_the_site_answer_without_success_message(tmp_path):
+    """Sans message de réussite : envoi lent (on attend, on ne coupe pas), erreur serveur 500, fichier refusé,
+    accepté sans message, et site qui ne répond rien. Statut honnête, capture avant actualisation, et
+    message du site proposé comme message de réussite."""
+    import json
+    import threading
+    from pathlib import Path
+
+    from app.browser import BrowserManager
+    from app.driver import PlaywrightDriver
+
+    from .fixtures import dashboard
+
+    cert, key = dashboard.expired_certificate(tmp_path)
+    srv = uvicorn.Server(uvicorn.Config(dashboard.app, host="127.0.0.1", port=8770, log_level="warning",
+                                       ssl_certfile=cert, ssl_keyfile=key))
+    threading.Thread(target=srv.run, daemon=True).start()
+    time.sleep(1.5)
+    dashboard.received.clear()
+
+    names = ["gros-lent.xlsx", "panne-erreur500.xlsx", "fichier-refuse.xlsx", "ok-muet.xlsx", "local.xlsx", "normal.xlsx"]
+    (tmp_path / "SAV").mkdir()
+    files = []
+    for n in names:
+        (tmp_path / "SAV" / n).write_bytes(b"PK fake excel" * 1000)
+        files.append({"id": n, "nom": n, "dossier": "SAV", "sha256": "x", "chemin": str(tmp_path / "SAV" / n)})
+
+    d = json.loads((Path(__file__).parents[2] / "backend/src/main/resources/templates/mig-dashboard-zouheir.json")
+                   .read_text(encoding="utf-8"))["definition"]
+    d["startUrl"] = "https://127.0.0.1:8770/"
+    d["settings"].update({"allowInvalidCertHosts": ["127.0.0.1"], "defaultDelayMs": 80, "stepTimeoutMs": 6000,
+                          "uploadWaitMs": 20000})
+    d["variables"].update({"identifiant": "z", "motDePasse": "pw", "messageSucces": "", "fichiers": files})
+    definition = FlowDef.model_validate(d)
+
+    async def run():
+        events: list[dict] = []
+
+        async def emit(e):
+            events.append(e)
+        mgr = BrowserManager()
+        try:
+            async with mgr.page(None, use_session=False, save_session=False, insecure_hosts=["127.0.0.1"]) as page:
+                ctx = RunContext(run_id=1, flow=definition, driver=PlaywrightDriver(page), emit=emit)
+                status = await Engine(ctx).run()
+        finally:
+            await mgr.close()
+        return status, ctx, events
+
+    status, ctx, events = asyncio.run(run())
+    srv.should_exit = True
+    logs = [e for e in events if e["type"] == "log"]
+    got = {i["nom"]: i for i in ctx.items}
+    assert [got[n]["status"] for n in names] == ["ok", "failed", "failed", "ok", "unconfirmed", "ok"], \
+        [(i["nom"], i["status"], i["detail"]) for i in ctx.items]
+    assert "500" in got["panne-erreur500.xlsx"]["detail"] and "base indisponible" in got["panne-erreur500.xlsx"]["detail"]
+    assert "fichier refusé" in got["fichier-refuse.xlsx"]["detail"]
+    assert got["gros-lent.xlsx"]["ms"] >= 4000          # on a attendu la fin de l'envoi lent
+    assert "importé avec succès" in got["normal.xlsx"]["siteMessage"]
+    assert got["ok-muet.xlsx"]["http"] == 200
+    # chaque fichier envoyé une seule fois (pas de nouvel envoi automatique après un refus), local jamais reçu
+    assert dashboard.received == ["gros-lent.xlsx", "panne-erreur500.xlsx", "fichier-refuse.xlsx", "ok-muet.xlsx", "normal.xlsx"]
+    # capture prise pour chaque fichier refusé ou incertain, avant l'actualisation
+    for n in ("panne-erreur500.xlsx", "fichier-refuse.xlsx", "local.xlsx"):
+        assert any(f"« SAV / {n} »" in e["message"] and e.get("screenshot") for e in logs), n
+    assert status == "failed"
+    assert any(e["message"].startswith("▶ Fichier 1/6 : SAV / gros-lent.xlsx") for e in logs)

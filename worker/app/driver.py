@@ -6,6 +6,9 @@ pour que les règles d'erreur puissent la reconnaître.
 """
 from __future__ import annotations
 
+import asyncio
+import time
+
 from pathlib import Path
 from typing import Any, Protocol
 
@@ -52,7 +55,7 @@ class Driver(Protocol):
     async def page_text(self) -> str: ...
     async def current_url(self) -> str: ...
     async def reload(self, timeout: int) -> None: ...
-    async def upload(self, selector: str, path: str, timeout: int) -> None: ...
+    async def upload(self, selector: str, path: str, timeout: int, wait_ms: int = 0) -> dict | None: ...
     async def read(self, selector: str, attribute: str | None, timeout: int) -> str: ...
     async def evaluate(self, script: str, arg: Any) -> Any: ...
     async def extract_table(self, selector: str, columns: list[str] | None, timeout: int) -> list[dict]: ...
@@ -73,6 +76,15 @@ def _classify(exc: Exception) -> StepError:
     if "net::ERR" in full or "NS_ERROR" in full or "Navigation" in full:
         return StepError("navigation", msg)
     return StepError("script", msg)
+
+
+LOADERS_GONE_JS = """() => {
+  const visible = (el) => { const r = el.getBoundingClientRect(); const s = getComputedStyle(el);
+    return r.width > 0 && r.height > 0 && s.visibility !== 'hidden' && s.display !== 'none' && s.opacity !== '0'; };
+  const sel = '[aria-busy="true"], progress, [role="progressbar"], .spinner, .loader, .loading, .is-loading, '
+    + '.spinner-border, .progress-bar, .dz-processing, .uploading, .upload-progress';
+  return ![...document.querySelectorAll(sel)].some(visible);
+}"""
 
 
 class PlaywrightDriver:
@@ -152,13 +164,61 @@ class PlaywrightDriver:
     async def reload(self, timeout):
         await self._guard(self.page.reload(timeout=timeout, wait_until="domcontentloaded"))
 
-    async def upload(self, selector, path, timeout):
+    async def upload(self, selector, path, timeout, wait_ms=0):
         """Donne un fichier au site : directement à un <input type=file>, sinon en cliquant le bouton
-        (ex : « Choisir un fichier ») qui ouvre la fenêtre de choix de fichier."""
+        (ex : « Choisir un fichier ») qui ouvre la fenêtre de choix de fichier.
+
+        Avec wait_ms, on attend ensuite que le site ait vraiment traité le fichier : les requêtes d'envoi
+        parties après le choix du fichier (statut + début de la réponse), la disparition des indicateurs
+        de chargement, et le texte apparu sur la page. Rien n'est conclu ici : l'engine juge."""
+        page = self.page
         loc = self._loc(selector)
+        armed = [False]
+        pending: dict[Any, float] = {}
+        done: list[dict] = []
+
+        def on_request(req):
+            if armed[0] and req.method in ("POST", "PUT", "PATCH") and req.resource_type in ("xhr", "fetch", "document", "other"):
+                pending[req] = time.monotonic()
+
+        async def finished(req, failure: str | None):
+            if req not in pending:
+                return
+            entry: dict[str, Any] = {"url": req.url.split("?")[0][-120:], "method": req.method}
+            if failure:
+                entry["failed"] = failure
+            else:
+                try:
+                    resp = await req.response()
+                    entry["status"] = resp.status if resp else 0
+                    try:
+                        entry["body"] = (await resp.text())[:600] if resp else ""
+                    except Exception:  # noqa: BLE001 - corps illisible (redirection, binaire)
+                        entry["body"] = ""
+                except Exception as exc:  # noqa: BLE001
+                    entry["failed"] = str(exc)[:200]
+            done.append(entry)
+            pending.pop(req, None)
+
+        def on_finished(req):
+            asyncio.ensure_future(finished(req, None))
+
+        def on_failed(req):
+            asyncio.ensure_future(finished(req, req.failure or "échec réseau"))
+
+        before = ""
+        if wait_ms:
+            page.on("request", on_request)
+            page.on("requestfinished", on_finished)
+            page.on("requestfailed", on_failed)
+            try:
+                before = await page.evaluate("() => document.body ? document.body.innerText : ''")
+            except Exception:  # noqa: BLE001
+                before = ""
 
         async def do():
             is_input = await loc.evaluate("el => el.tagName === 'INPUT' && el.type === 'file'", timeout=timeout)
+            armed[0] = True
             if is_input:
                 await loc.set_input_files(path, timeout=timeout)
                 return
@@ -166,7 +226,50 @@ class PlaywrightDriver:
                 await loc.click(timeout=timeout)
             await (await chooser.value).set_files(path, timeout=timeout)
 
-        await self._guard(do())
+        try:
+            await self._guard(do())
+            if not wait_ms:
+                return None
+            start = time.monotonic()
+            deadline = start + wait_ms / 1000
+            # Le site a quelques secondes pour commencer l'envoi, puis on attend chaque requête jusqu'au bout.
+            while time.monotonic() < deadline:
+                await asyncio.sleep(0.2)
+                if pending:
+                    continue
+                if done and time.monotonic() - start > 1.0:
+                    break
+                if not done and time.monotonic() - start > 3.0:
+                    break
+            timed_out = bool(pending)
+            # Indicateurs de chargement (spinner, barre de progression, aria-busy) : on attend qu'ils partent.
+            remaining = max(int((deadline - time.monotonic()) * 1000), 500)
+            try:
+                await page.wait_for_function(LOADERS_GONE_JS, timeout=min(remaining, 60_000))
+            except Exception:  # noqa: BLE001
+                timed_out = True if remaining <= 500 else timed_out
+            # Le texte de la page se stabilise (message de réussite ou d'erreur qui s'affiche).
+            after, stable_since, last = before, time.monotonic(), None
+            settle_end = time.monotonic() + 5
+            while time.monotonic() < settle_end:
+                try:
+                    after = await page.evaluate("() => document.body ? document.body.innerText : ''")
+                except Exception:  # noqa: BLE001
+                    break
+                if after != last:
+                    last, stable_since = after, time.monotonic()
+                elif time.monotonic() - stable_since > 0.8:
+                    break
+                await asyncio.sleep(0.2)
+            old = {line.strip() for line in before.splitlines()}
+            new = [line.strip() for line in after.splitlines() if line.strip() and line.strip() not in old]
+            return {"requests": done[:10], "timedOut": timed_out, "message": " · ".join(new)[:400],
+                    "waitedMs": int((time.monotonic() - start) * 1000)}
+        finally:
+            if wait_ms:
+                page.remove_listener("request", on_request)
+                page.remove_listener("requestfinished", on_finished)
+                page.remove_listener("requestfailed", on_failed)
 
     async def read(self, selector, attribute, timeout):
         loc = self._loc(selector)

@@ -32,7 +32,7 @@ import com.kpi.praxedo.worker.WorkerClient;
         "spring.datasource.url=jdbc:h2:mem:upload;DB_CLOSE_DELAY=-1",
         "app.worker-token=secret",
         "app.callback-base=http://backend:8080",
-        "app.data-dir=target/test-upload",
+        "app.data-dir=target/test-upload-${random.uuid}",
         "app.seed-demo=false"
 })
 @AutoConfigureMockMvc
@@ -42,6 +42,7 @@ class UploadTest {
     @Autowired ObjectMapper mapper;
     @Autowired FlowRepository flows;
     @MockitoBean WorkerClient worker;
+    @Autowired com.kpi.praxedo.config.AppProperties props;
 
     private Flow template() {
         return flows.findAll().stream()
@@ -56,6 +57,32 @@ class UploadTest {
         assertThat(def.at("/variables/motDePasse").asText()).isEmpty();
         assertThat(def.at("/settings/allowInvalidCertHosts").toString()).isEqualTo("[\"mig-dashboard.kyntus.fr\"]");
         assertThat(def.at("/fileInput/folders")).hasSize(9);
+    }
+
+    @Autowired com.kpi.praxedo.flow.TemplateSeeder seeder;
+
+    @Test
+    void anOlderCopyOfTheTemplateGetsTheNewFieldsWithoutLosingWhatTheUserChanged() throws Exception {
+        // flow créé par la version d'avant : pas de noms de champs, identifiant déjà rempli, un réglage changé
+        com.fasterxml.jackson.databind.node.ObjectNode old = (com.fasterxml.jackson.databind.node.ObjectNode) mapper.readTree("""
+                {"templateId":"mig-dashboard-zouheir","startUrl":"https://mig-dashboard.kyntus.fr/",
+                 "variables":{"identifiant":"ouail","motDePasse":""},
+                 "settings":{"defaultDelayMs":900},"steps":[]}""");
+        Flow f = new Flow();
+        f.setName("Ancienne copie");
+        f.setDefinition(old);
+        f = flows.save(f);
+
+        seeder.run(null);
+
+        JsonNode def = flows.findById(f.getId()).orElseThrow().getDefinition();
+        assertThat(def.at("/variableLabels/motDePasse").asText()).isEqualTo("Mot de passe");
+        assertThat(def.at("/optionalVariables/0").asText()).isEqualTo("messageSucces");
+        assertThat(def.at("/settings/uploadWaitMs").asInt()).isEqualTo(300000);
+        assertThat(def.at("/settings/defaultDelayMs").asInt()).isEqualTo(900);   // gardé
+        assertThat(def.at("/variables/identifiant").asText()).isEqualTo("ouail"); // gardé
+        assertThat(def.has("messageSucces") || def.at("/variables/messageSucces").isTextual()).isTrue();
+        flows.deleteById(f.getId());
     }
 
     @Test
@@ -98,7 +125,7 @@ class UploadTest {
         mvc.perform(post("/api/internal/runs/" + runId + "/events").header("X-Worker-Token", "secret")
                 .contentType(MediaType.APPLICATION_JSON).content("{\"type\":\"status\",\"status\":\"succeeded\"}"))
                 .andExpect(status().isNoContent());
-        assertThat(Files.exists(Path.of("target/test-upload/uploads", batch))).isFalse();
+        assertThat(Files.exists(Path.of(props.dataDir(), "uploads", batch))).isFalse();
 
         // nouveau choix du même fichier : l'app sait qu'il a déjà été envoyé avec succès
         JsonNode again = mapper.readTree(mvc.perform(multipart("/api/flows/" + flowId + "/files").file(a).param("folders", "Perf global"))
