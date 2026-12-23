@@ -64,7 +64,16 @@ public class RunService {
     @org.springframework.beans.factory.annotation.Autowired
     private com.kpi.praxedo.secret.FlowSecrets secrets;
 
+    @org.springframework.beans.factory.annotation.Autowired
+    private com.kpi.praxedo.upload.UploadStore uploads;
+
     public Run start(Long flowId, JsonNode overrideVariables) {
+        return startWithFiles(flowId, overrideVariables, null, java.util.List.of());
+    }
+
+    /** Lancement avec les fichiers choisis par l'utilisateur : le worker les télécharge depuis le backend. */
+    public Run startWithFiles(Long flowId, JsonNode overrideVariables, String batch,
+                              java.util.List<com.kpi.praxedo.upload.UploadStore.Saved> files) {
         Flow flow = flows.get(flowId);
         ObjectNode definition = flow.getDefinition().deepCopy();
         ObjectNode vars = definition.has("variables") && definition.get("variables").isObject()
@@ -93,10 +102,21 @@ public class RunService {
         payload.put("sessionKey", "flow-" + flow.getId());
         payload.put("liveKey", run.getLiveKey());
         payload.put("callbackUrl", callbackBase() + "/api/internal/runs/" + run.getId() + "/events");
+        if (batch != null && !files.isEmpty()) {
+            java.util.List<Map<String, Object>> list = new java.util.ArrayList<>();
+            for (var f : files) {
+                list.add(Map.of("id", f.id(), "name", f.name(), "folder", f.folder(), "sha256", f.sha256(),
+                        "url", callbackBase() + "/api/internal/uploads/" + batch + "/" + f.id()));
+            }
+            payload.put("files", list);
+            payload.put("filesVariable", definition.path("fileInput").path("variable").asText("fichiers"));
+            uploads.attach(run.getId(), batch);
+        }
         try {
             worker.startRun(payload);
         } catch (Exception e) {
             log.warn("Impossible de lancer le run {} sur le worker: {}", run.getId(), e.getMessage());
+            uploads.runFinished(run.getId());
             run.setStatus(RunStatus.FAILED);
             run.setError("Worker injoignable: " + e.getMessage());
             run.setFinishedAt(Instant.now());
@@ -166,6 +186,9 @@ public class RunService {
                 if (event.heals() != null && event.heals().isArray() && !event.heals().isEmpty()) {
                     out.set("heals", event.heals());
                 }
+                if (event.items() != null && event.items().isArray() && !event.items().isEmpty()) {
+                    out.set("items", event.items());
+                }
                 run.setOutput(out);
                 bus.publish(runId, "data", runs.save(run).getOutput());
             }
@@ -213,6 +236,7 @@ public class RunService {
             run.setStepsDone(event.stepsDone());
         }
         if (status.isFinished()) {
+            uploads.runFinished(run.getId()); // les copies des fichiers choisis ne servent plus
             run.setFinishedAt(Instant.now());
             run.setError(event.error());
             run.setPaused(false);

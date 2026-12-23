@@ -61,6 +61,31 @@ async def main():
             await page.screenshot(path=str(OUT / "09-ajout-preparation.png"))
             await asyncio.sleep(10)
             await page.screenshot(path=str(OUT / "10-ajout-pret.png"))
+        # Flow prêt à l'emploi « Données Zouheir » : lancement avec choix du dossier et des sous-dossiers
+        import json
+        import tempfile
+        import urllib.request
+
+        flows = json.loads(urllib.request.urlopen("http://localhost:7322/api/flows").read())
+        tpl = next((f for f in flows if f["definition"].get("templateId") == "mig-dashboard-zouheir"), None)
+        if tpl:
+            await shot("11-flow-zouheir", f"/flows/{tpl['id']}")
+            base = Path(tempfile.mkdtemp()) / "base donnée BI partagé"
+            for folder, names in {"Perf global": ["perf janvier.xlsx", "perf février.xlsx"], "SAV": ["sav.xlsx", "~$sav.xlsx"],
+                                  "Delai REE & Audit": ["délai.xlsx"], "Archives": ["vieux.xlsx"]}.items():
+                (base / folder).mkdir(parents=True)
+                for n in names:
+                    (base / folder / n).write_bytes(b"PK test")
+            await page.goto(UI + f"/flows/{tpl['id']}?launch=1", wait_until="networkidle")
+            await asyncio.sleep(1.5)
+            await page.screenshot(path=str(OUT / "12-lancer-dossier.png"))
+            await page.locator('.files-modal input[type="file"]').set_input_files(str(base))
+            await asyncio.sleep(1)
+            await page.screenshot(path=str(OUT / "13-lancer-sous-dossiers.png"), full_page=True)
+            await page.click("text=Préparer")
+            await page.wait_for_selector("text=dans cet ordre", timeout=30_000)
+            await asyncio.sleep(0.5)
+            await page.screenshot(path=str(OUT / "14-lancer-fichiers.png"), full_page=True)
         await browser.close()
     (OUT / "console.txt").write_text("\n".join(errors) or "aucune erreur", encoding="utf-8")
     print("\n".join(errors) or "aucune erreur console")

@@ -55,6 +55,8 @@ class VideoTest {
 
     @Test
     void keepsOnlyNewestRunVideos() throws Exception {
+        // dossier vide au départ : les vidéos de l'autre test ne doivent pas compter dans la limite
+        org.springframework.util.FileSystemUtils.deleteRecursively(Path.of("target/test-video/videos"));
         long now = System.currentTimeMillis();
         for (long id = 1; id <= 4; id++) {
             store.save(store.runVideo(id), new ByteArrayInputStream(("v" + id).getBytes()));

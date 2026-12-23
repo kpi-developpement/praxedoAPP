@@ -158,6 +158,31 @@ async def _start_live(page, handle: RunHandle):
         log.warning("Vue en direct indisponible: %s", exc)
 
 
+async def _download_files(req: RunRequest, emit) -> Path:
+    """Récupère auprès du backend les fichiers choisis au lancement, dans un dossier propre au run.
+    Le flow les reçoit dans une variable liste (une ligne par fichier : nom, dossier, chemin)."""
+    import httpx
+
+    folder = config.media_dir / f"files-run-{req.runId}"
+    folder.mkdir(parents=True, exist_ok=True)
+    rows = []
+    async with httpx.AsyncClient(timeout=300) as client:
+        for i, f in enumerate(req.files):
+            safe = "".join(c if c.isalnum() or c in "._- " else "_" for c in f.name)[:150] or f"fichier-{i}"
+            sub = folder / f"{i:04d}"
+            sub.mkdir(exist_ok=True)
+            target = sub / safe
+            res = await client.get(f.url, headers={"X-Worker-Token": config.worker_token})
+            if res.status_code != 200:
+                await emit({"type": "log", "level": "error", "message": f"Fichier {f.name} non reçu du serveur ({res.status_code})"})
+                continue
+            target.write_bytes(res.content)
+            rows.append({"id": f.id, "nom": f.name, "dossier": f.folder, "sha256": f.sha256, "chemin": str(target.resolve())})
+    req.flow.variables[req.filesVariable] = rows
+    await emit({"type": "log", "level": "info", "message": f"{len(rows)} fichier(s) prêt(s) pour le run"})
+    return folder
+
+
 async def _execute(req: RunRequest, handle: RunHandle):
     http_emit = HttpEmitter(req.callbackUrl, config.worker_token)
 
@@ -174,11 +199,13 @@ async def _execute(req: RunRequest, handle: RunHandle):
                 return
             settings = req.flow.settings
             video = None
+            files_dir = await _download_files(req, emit) if req.files else None
             video_dir = str(config.media_dir / f"run-{req.runId}") if settings.recordVideo else None
             try:
                 async with browsers.page(req.sessionKey, use_session=settings.reuseSession,
                                          width=settings.viewportWidth, height=settings.viewportHeight,
-                                         video_dir=video_dir) as page:
+                                         video_dir=video_dir,
+                                         insecure_hosts=settings.allowInvalidCertHosts) as page:
                     video = page.video
                     await _start_live(page, handle)
                     ctx = RunContext(run_id=req.runId, flow=req.flow, driver=PlaywrightDriver(page),
@@ -196,6 +223,10 @@ async def _execute(req: RunRequest, handle: RunHandle):
                     path = None
                 upload = req.callbackUrl.rsplit("/events", 1)[0] + "/video" if req.callbackUrl else None
                 await _upload_media(upload, path)
+            if files_dir:
+                import shutil
+
+                shutil.rmtree(files_dir, ignore_errors=True)  # les copies des fichiers ne restent pas sur le worker
     finally:
         runs.pop(req.runId, None)
         await handle.broadcast({"type": "end"})
@@ -400,6 +431,7 @@ async def start_recorder(req: RecorderRequest):
     rec = RecorderSession(req.sessionKey, video_dir=str(config.media_dir / f"rec-{secrets.token_hex(4)}"))
     rec.backend_url = req.backendUrl
     rec.replay = req.replay
+    rec.insecure_hosts = req.insecureHosts
     browser = await browsers.browser()
     state = browsers.session_path(req.sessionKey)
     # Avec des steps à rejouer, c'est le flow qui ouvre sa page de départ (comme un vrai run).

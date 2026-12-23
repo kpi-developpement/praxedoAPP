@@ -23,6 +23,10 @@ export default function SettingsEditor({ value, onChange }: { value: FlowSetting
                                       onChange={(e) => set({ screenshotOnError: e.target.checked })} /> Capture d'écran à chaque erreur</label>
       <label className="check"><input type="checkbox" checked={!!value.reuseSession}
                                       onChange={(e) => set({ reuseSession: e.target.checked })} /> Garder la session (cookies) entre les runs</label>
+      <label className="field wide"><span>Sites au certificat expiré ou invalide acceptés pour ce flow seulement (séparés par des virgules)</span>
+        <input className="mono" placeholder="mig-dashboard.kyntus.fr" defaultValue={(value.allowInvalidCertHosts ?? []).join(", ")}
+               onBlur={(e) => set({ allowInvalidCertHosts: e.target.value.split(/[,\s]+/).map((h) => h.trim()).filter(Boolean) })} />
+      </label>
       <label className="check"><input type="checkbox" checked={value.recordVideo !== false}
                                       onChange={(e) => set({ recordVideo: e.target.checked })} /> Filmer chaque run (mots de passe masqués)</label>
       <label className="check"><input type="checkbox" checked={value.selfHeal !== false}

@@ -53,7 +53,7 @@ class BrowserManager:
     @asynccontextmanager
     async def page(self, session_key: str | None = None, use_session: bool = True,
                    save_session: bool = True, width: int = 1366, height: int = 768,
-                   video_dir: str | None = None) -> AsyncIterator[Any]:
+                   video_dir: str | None = None, insecure_hosts: list[str] | None = None) -> AsyncIterator[Any]:
         """Ouvre une page dans un nouveau contexte. La session (cookies, localStorage) est
         rechargée si demandée et sauvegardée à la fin, pour pouvoir scanner une page après connexion."""
         browser = await self.browser()
@@ -64,7 +64,11 @@ class BrowserManager:
         if video_dir:
             kwargs["record_video_dir"] = video_dir
             kwargs["record_video_size"] = {"width": min(width, 1280), "height": min(height, 800)}
+        if insecure_hosts:
+            kwargs["ignore_https_errors"] = True
         context = await browser.new_context(**kwargs)
+        if insecure_hosts:
+            await restrict_pages_to(context, insecure_hosts)
         await context.add_init_script(PASSWORD_GUARD_JS)
         try:
             page = await context.new_page()
@@ -80,3 +84,27 @@ class BrowserManager:
             await self._browser.close()
         if self._playwright is not None:
             await self._playwright.stop()
+
+
+def host_allowed(url: str, hosts: list[str]) -> bool:
+    from urllib.parse import urlparse
+
+    if not url.startswith(("http://", "https://")):
+        return True  # about:blank, data:...
+    host = (urlparse(url).hostname or "").lower()
+    return any(host == h.lower().strip() or host.endswith("." + h.lower().strip()) for h in hosts if h.strip())
+
+
+async def restrict_pages_to(context: Any, hosts: list[str]):
+    """Certificat invalide accepté pour ce flow : seuls les sites listés peuvent être ouverts comme page.
+    (Le navigateur ne sait pas accepter un certificat pour un seul site ; ainsi l'exception ne sert qu'à eux.)"""
+
+    async def guard(route):
+        req = route.request
+        if req.is_navigation_request() and req.frame.parent_frame is None and not host_allowed(req.url, hosts):
+            log.warning("Page bloquée (hors des sites autorisés de ce flow) : %s", req.url)
+            await route.abort("blockedbyclient")
+            return
+        await route.continue_()
+
+    await context.route("**/*", guard)

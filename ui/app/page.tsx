@@ -54,6 +54,10 @@ export default function FlowsPage() {
   };
 
   const run = async (flow: Flow) => {
+    if (flow.definition.fileInput) {
+      router.push(`/flows/${flow.id}?launch=1`); // choisir d'abord le dossier et les fichiers
+      return;
+    }
     try {
       // Le run tourne en arrière-plan : le panneau en bas à droite montre le navigateur et le step en cours.
       announceRun(await api.startRun(flow.id));

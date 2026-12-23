@@ -46,6 +46,17 @@ public class RecorderController {
     public ResponseEntity<?> start(@RequestBody JsonNode body) {
         String url = com.kpi.praxedo.flow.FlowValidator.cleanUrl(body.path("url").asText(""));
         Map<String, Object> request = new HashMap<>();
+        if (body.hasNonNull("flowId")) {
+            // le certificat invalide accepté par le flow l'est aussi dans l'enregistreur de ce flow
+            try {
+                JsonNode hosts = flows.get(body.get("flowId").asLong()).getDefinition().path("settings").path("allowInvalidCertHosts");
+                if (hosts.isArray()) {
+                    request.put("insecureHosts", hosts);
+                }
+            } catch (java.util.NoSuchElementException e) {
+                // flow inconnu : enregistreur sans exception de certificat
+            }
+        }
         if (body.hasNonNull("flowId") && body.hasNonNull("replayUntil")) {
             com.kpi.praxedo.flow.Flow flow = flows.get(body.get("flowId").asLong());
             com.fasterxml.jackson.databind.node.ObjectNode def =

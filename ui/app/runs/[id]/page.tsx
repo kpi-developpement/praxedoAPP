@@ -159,6 +159,8 @@ export default function RunPage() {
   const currentStep = findStep(steps, current);
   const lastShot = [...logs].reverse().find((l) => l.screenshot);
   const heals = output?.heals ?? [];
+  const items = output?.items ?? [];
+  const itemCount = (st: string) => items.filter((i) => i.status === st).length;
   const datasets = output?.datasets ?? {};
   const names = Object.keys(datasets);
   const activeDataset = dataset || names[0];
@@ -184,8 +186,11 @@ export default function RunPage() {
           : <button onClick={() => act(() => api.pauseRun(runId).then(() => setPaused(true)))}>Pause</button>)}
         {run && !finished && <button className="danger" onClick={() => act(() => api.stopRun(runId).then(setRun))}>Arrêter</button>}
         {run && finished && (
-          <button className="primary" onClick={() => act(() => api.startRun(run.flowId, run.variables as Record<string, string>)
-            .then((r) => router.push(`/runs/${r.id}`)))}>Relancer</button>
+          flow?.definition.fileInput
+            // flow avec fichiers : on rechoisit les fichiers (ceux déjà envoyés seront signalés)
+            ? <button className="primary" onClick={() => router.push(`/flows/${run.flowId}?launch=1`)}>Relancer</button>
+            : <button className="primary" onClick={() => act(() => api.startRun(run.flowId, run.variables as Record<string, string>)
+                .then((r) => router.push(`/runs/${r.id}`)))}>Relancer</button>
         )}
       </div>
 
@@ -207,6 +212,25 @@ export default function RunPage() {
               {names.map((n) => <a key={n} className="btn sm" href={csvUrl(runId, n)}>CSV {n} ({datasets[n].length})</a>)}
               {run.status === "FAILED" && <Link className="btn sm" href={`/flows/${run.flowId}`}>Corriger le flow</Link>}
             </div>
+            {items.length > 0 && (
+              <div className="items-box">
+                <div className="small">
+                  <strong>{itemCount("ok")} réussi(s)</strong> · <strong>{itemCount("unconfirmed")} à vérifier</strong> ·{" "}
+                  <strong>{itemCount("failed")} en échec</strong> sur {items.length}
+                </div>
+                <table className="items-table">
+                  <tbody>
+                    {items.map((it, i) => (
+                      <tr key={i} className={it.status}>
+                        <td className="item-state">{it.status === "ok" ? "✓" : it.status === "failed" ? "✗" : "?"}</td>
+                        <td>{it.element}</td>
+                        <td className="small muted">{it.detail}</td>
+                      </tr>
+                    ))}
+                  </tbody>
+                </table>
+              </div>
+            )}
             {heals.length > 0 && (
               <div className="heals">
                 <div className="small"><strong>{heals.length} élément(s) avaient changé sur le site</strong> :

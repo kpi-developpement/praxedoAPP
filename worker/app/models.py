@@ -10,7 +10,7 @@ StepType = Literal[
     "navigate", "click", "type", "select", "press", "hover", "scroll",
     "wait", "waitFor", "extract", "extractTable", "extractList",
     "setVariable", "screenshot", "refresh", "script", "notify",
-    "loop", "if", "break", "assert",
+    "loop", "if", "break", "assert", "upload",
 ]
 
 ErrorKind = Literal["any", "timeout", "not_found", "navigation", "script", "assertion", "watch"]
@@ -64,6 +64,14 @@ class Step(BaseModel):
     times: int | None = None
     maxIterations: int = 100
     source: str | None = None             # loop data: nom d'un dataset ou d'une variable liste
+    # Boucle « un élément à la fois » (ex : un fichier par tour) : un tour en échec n'arrête pas les autres,
+    # et le résultat de chaque tour est gardé (dataset resultDataset + liste « items » du run).
+    continueOnError: bool = False
+    resultDataset: str | None = None
+    itemLabel: str | None = None          # nom affiché de l'élément, ex : « {{item.dossier}} / {{item.nom}} »
+    # Ce step prouve que l'élément du tour a réussi (ex : attendre le message de réussite du site).
+    # Si son sélecteur est vide, le tour est noté « à vérifier » au lieu de « réussi ».
+    itemCheck: bool = False
     condition: Condition | None = None
     steps: list[Step] = Field(default_factory=list)
     then: list[Step] = Field(default_factory=list)
@@ -103,6 +111,9 @@ class FlowSettings(BaseModel):
     stepTimeoutMs: int = 10_000
     screenshotOnError: bool = True
     reuseSession: bool = False
+    # Sites dont le certificat HTTPS n'est pas valide (ex : expiré) mais acceptés pour CE flow seulement.
+    # Les autres sites ne peuvent alors pas être ouverts comme page dans ce flow.
+    allowInvalidCertHosts: list[str] = Field(default_factory=list)
     recordVideo: bool = True      # vidéo de chaque run (mots de passe masqués)
     selfHeal: bool = True         # retrouver un élément qui a changé, grâce à l'empreinte enregistrée
     viewportWidth: int = 1366
@@ -140,6 +151,15 @@ class FlowDef(BaseModel):
         return name in self.secrets or bool(SECRET_NAME.search(name))
 
 
+class RunFile(BaseModel):
+    """Fichier choisi par l'utilisateur au lancement, gardé par le backend le temps du run."""
+    id: str
+    name: str
+    folder: str = ""
+    sha256: str = ""
+    url: str
+
+
 class RunRequest(BaseModel):
     runId: int
     flowId: int | None = None
@@ -147,6 +167,8 @@ class RunRequest(BaseModel):
     callbackUrl: str | None = None
     sessionKey: str | None = None
     liveKey: str | None = None
+    files: list[RunFile] = Field(default_factory=list)
+    filesVariable: str = "fichiers"   # variable liste qui reçoit les fichiers (une ligne par fichier)
 
 
 class ScanRequest(BaseModel):
@@ -171,6 +193,7 @@ class RecorderRequest(BaseModel):
     # Ajouter un step au milieu d'un flow : les steps d'avant sont rejoués dans le navigateur de l'enregistreur,
     # puis l'utilisateur a la main, sur la bonne page.
     replay: FlowDef | None = None
+    insecureHosts: list[str] = Field(default_factory=list)  # certificat invalide accepté pour ces sites (réglage du flow)
 
     @field_validator("url", mode="before")
     @classmethod

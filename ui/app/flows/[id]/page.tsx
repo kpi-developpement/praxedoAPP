@@ -6,6 +6,7 @@ import { useCallback, useEffect, useMemo, useState } from "react";
 
 import { EditorContext } from "@/components/EditorContext";
 import { announceRun } from "@/components/RunDock";
+import FilesLauncher from "@/components/FilesLauncher";
 import KeyValueEditor from "@/components/KeyValueEditor";
 import RulesEditor from "@/components/RulesEditor";
 import ScannerPanel from "@/components/ScannerPanel";
@@ -41,6 +42,7 @@ export default function FlowEditorPage() {
   const [json, setJson] = useState("");
   const [runs, setRuns] = useState<Run[]>([]);
   const [runVars, setRunVars] = useState<Record<string, string> | null>(null);
+  const [filesOpen, setFilesOpen] = useState(false);
   const [selectorRequest, setSelectorRequest] =
     useState<{ selector: string; nonce: number; apply?: (selector: string) => void }>();
   const [busy, setBusy] = useState(false);
@@ -114,6 +116,12 @@ export default function FlowEditorPage() {
     }
   };
 
+  useEffect(() => {
+    // arrivée depuis « Lancer » sur l'accueil pour un flow qui prend des fichiers
+    if (flow?.definition.fileInput && new URLSearchParams(window.location.search).get("launch") === "1") setFilesOpen(true);
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [flow?.id]);
+
   const editorApi = useMemo(() => ({
     testSelector: (selector: string, apply?: (selector: string) => void) =>
       setSelectorRequest({ selector, nonce: Date.now(), apply }),
@@ -144,10 +152,22 @@ export default function FlowEditorPage() {
         <button onClick={validate}>Vérifier</button>
         <button onClick={save} disabled={!dirty || busy}>Enregistrer</button>
         <button className="primary"
-                onClick={() => (Object.keys(vars).length ? setRunVars({ ...(vars as Record<string, string>) }) : run())}>
+                onClick={async () => {
+                  if (def.fileInput) {
+                    // flow qui prend des fichiers : choix du dossier et des sous-dossiers d'abord
+                    if (dirty && !(await save())) return;
+                    setFilesOpen(true);
+                  } else if (Object.keys(vars).length) setRunVars({ ...(vars as Record<string, string>) });
+                  else run();
+                }}>
           Lancer
         </button>
       </div>
+
+      {filesOpen && flow && (
+        <FilesLauncher flow={flow} onClose={() => setFilesOpen(false)}
+                       onStarted={(r) => { setFilesOpen(false); announceRun(r); }} />
+      )}
 
       {runVars && (
         <div className="card" style={{ marginBottom: 16 }}>

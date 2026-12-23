@@ -14,6 +14,7 @@ skip (passer au step suivant) ou stop (arrêter le run).
 from __future__ import annotations
 
 import asyncio
+import os
 import base64
 import time
 from dataclasses import dataclass, field
@@ -62,6 +63,9 @@ class RunContext:
     steps_done: int = 0
     watch_hits: dict[str, int] = field(default_factory=dict)
     html_selectors: dict[str, str] = field(default_factory=dict)
+    items: list[dict] = field(default_factory=list)          # résultat de chaque élément (fichier...) d'une boucle
+    item_check: Any = None                                   # None / True (prouvé) / "missing" (pas de signe défini)
+    item_sent: bool = False                                  # un fichier a été donné au site pendant ce tour
     healed: dict[str, str] = field(default_factory=dict)     # step.id -> sélecteur réparé pendant ce run
     heals: list[dict] = field(default_factory=list)          # réparations, proposées ensuite pour mettre le flow à jour
 
@@ -108,7 +112,7 @@ class Engine:
         # Les mots de passe ne quittent jamais le worker (ni dans les données du run, ni dans l'app).
         visible = {k: v for k, v in self.ctx.variables.items() if not self.flow.is_secret(k)}
         await self.ctx.emit({"type": "data", "datasets": self.ctx.datasets, "variables": visible,
-                             "heals": self.ctx.heals})
+                             "heals": self.ctx.heals, "items": self.ctx.items})
 
     async def sleep(self, ms: int | None):
         if not ms or ms <= 0:
@@ -173,6 +177,15 @@ class Engine:
                 await self.exec_step(start)
             await self.exec_steps(self.flow.steps)
             await self.log("info", f"Flow terminé ({ctx.steps_done} steps)", screenshot=await ctx.driver.screenshot())
+            if ctx.items:
+                failed = sum(1 for i in ctx.items if i["status"] == "failed")
+                unsure = sum(1 for i in ctx.items if i["status"] == "unconfirmed")
+                ok = len(ctx.items) - failed - unsure
+                summary = f"{ok} réussi(s), {unsure} à vérifier, {failed} en échec sur {len(ctx.items)}"
+                await self.log("error" if failed else ("warn" if unsure else "success"), summary)
+                if failed:
+                    # Le run n'est pas « réussi » si un élément a échoué : le détail de chacun est dans le résumé.
+                    status, error = "failed", summary
         except StopRequested:
             status, error = "stopped", "Arrêté par l'utilisateur"
             await self.log("warn", error)
@@ -254,10 +267,53 @@ class Engine:
 
     async def _iteration(self, step: Step, index: int, extra: dict, item: Any, parent_loop):
         self.check_stop()
-        self.ctx.loop = {"index": index, "number": index + 1, "parent": parent_loop, **extra}
+        ctx = self.ctx
+        ctx.loop = {"index": index, "number": index + 1, "parent": parent_loop, **extra}
         if item is not None:
-            self.ctx.item = item
-        await self.exec_steps(step.steps)
+            ctx.item = item
+        if not (step.continueOnError or step.resultDataset):
+            await self.exec_steps(step.steps)
+            return
+
+        # Un élément par tour (ex : un fichier) : on note son résultat, et un échec ne bloque pas les suivants.
+        label = ctx.r(step.itemLabel) if step.itemLabel else (str(item.get("nom")) if isinstance(item, dict) and item.get("nom")
+                                                              else f"Élément {index + 1}")
+        ctx.item_check, ctx.item_sent = None, False
+        started = time.monotonic()
+        try:
+            await self.exec_steps(step.steps)
+            if ctx.item_check is True:
+                status, detail = "ok", "Réussi (le site l'a confirmé)"
+            else:
+                status = "unconfirmed"
+                detail = ("Envoyé, mais aucun message de réussite n'est défini : à vérifier sur le site"
+                          if ctx.item_check == "missing" or ctx.item_check is None else "À vérifier")
+        except (RunFailed, StepError) as err:
+            if not step.continueOnError:
+                raise
+            status = "failed"
+            detail = str(err.args[0] if err.args else err)
+            if ctx.item_sent:
+                detail += " · le fichier a peut-être été reçu par le site : à vérifier avant de le renvoyer"
+            await self.log("error", f"« {label} » : échec, on passe au suivant", step)
+            try:
+                await ctx.driver.reload(self.timeout_of(step))  # repartir d'une page propre
+            except Exception:  # noqa: BLE001
+                pass
+        record = {"element": label, "status": status, "detail": detail,
+                  "ms": int((time.monotonic() - started) * 1000)}
+        if isinstance(item, dict):
+            for k in ("id", "nom", "dossier", "sha256"):
+                if k in item:
+                    record[k] = item[k]
+        ctx.items.append(record)
+        if step.resultDataset:
+            ctx.datasets.setdefault(step.resultDataset, []).append({
+                "Élément": label, "Résultat": {"ok": "Réussi", "unconfirmed": "À vérifier", "failed": "Échec"}[status],
+                "Détail": detail})
+        level = {"ok": "success", "unconfirmed": "warn", "failed": "error"}[status]
+        await self.log(level, f"{label} : {record['detail']}", step)
+        await self.send_data()
 
     # ------------------------------------------------------------------ HTML collé
 
@@ -507,6 +563,10 @@ class Engine:
         """Exécute l'action d'un step simple. Renvoie un petit détail pour le log."""
         ctx, d, r = self.ctx, self.ctx.driver, self.ctx.r
         timeout = self.timeout_of(step)
+        if step.itemCheck and not (ctx.r(step.selector) or "").strip():
+            # Pas de signe de réussite défini : le tour sera « à vérifier », jamais compté comme réussi.
+            ctx.item_check = ctx.item_check or "missing"
+            return "aucun signe de réussite défini"
         sel = await self.selector_of(step.selector, step) if step.selector else None
         if step.id in ctx.healed:
             sel = ctx.healed[step.id]
@@ -536,6 +596,15 @@ class Engine:
             await self.sleep(step.ms if step.ms is not None else int(r(step.value) or 1000))
         elif t == "waitFor":
             await d.wait_for(sel, step.state, timeout)
+            if step.itemCheck:
+                ctx.item_check = True
+        elif t == "upload":
+            path = r(step.value) or ""
+            if not path or not os.path.isfile(path):
+                raise StepError("assertion", f"Fichier introuvable sur le worker : {os.path.basename(path) or '(vide)'}")
+            await d.upload(sel, path, timeout)
+            ctx.item_sent = True
+            return os.path.basename(path)
         elif t == "refresh":
             await d.reload(timeout)
         elif t == "extract":

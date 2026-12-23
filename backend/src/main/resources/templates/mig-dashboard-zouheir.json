@@ -1,0 +1,53 @@
+{
+  "templateId": "mig-dashboard-zouheir",
+  "name": "Injection des fichiers Excel – Données Zouheir",
+  "description": "Prend les fichiers Excel des sous-dossiers choisis et les injecte un par un dans « Données Zouheir » sur mig-dashboard. Au lancement : choisir le dossier principal, cocher les sous-dossiers.",
+  "definition": {
+    "startUrl": "https://mig-dashboard.kyntus.fr/",
+    "variables": {
+      "identifiant": "",
+      "motDePasse": "",
+      "messageSucces": "",
+      "dossierPrincipal": "C:\\Users\\Zouheir.BELHOUJI\\OneDrive - KYNTUS\\base donnée BI partagé"
+    },
+    "secrets": ["motDePasse"],
+    "fileInput": {
+      "variable": "fichiers",
+      "rootHint": "{{dossierPrincipal}}",
+      "folders": ["Perf global", "perf rang", "SAV", "taux de report", "taux transfo", "CQ GP", "P1-P2", "Délai REE & audit", "Délai"],
+      "extensions": [".xlsx", ".xls", ".xlsm", ".xlsb", ".csv"]
+    },
+    "settings": {
+      "defaultDelayMs": 600,
+      "stepTimeoutMs": 20000,
+      "screenshotOnError": true,
+      "notifyOnFailure": true,
+      "notifyOnFinish": true,
+      "recordVideo": true,
+      "allowInvalidCertHosts": ["mig-dashboard.kyntus.fr"]
+    },
+    "errorRules": [],
+    "steps": [
+      {"id": "login-user", "type": "type", "label": "Identifiant",
+       "selector": "input[autocomplete=\"username\"], input[placeholder=\"Votre identifiant\"]", "value": "{{identifiant}}"},
+      {"id": "login-pass", "type": "type", "label": "Mot de passe",
+       "selector": "input[type=\"password\"]", "value": "{{motDePasse}}"},
+      {"id": "login-enter", "type": "press", "label": "Se connecter (Entrée)",
+       "selector": "input[type=\"password\"]", "key": "Enter"},
+      {"id": "wait-menu", "type": "waitFor", "label": "Attendre le menu « Données Zouheir »",
+       "selector": "span.sb-label:text-is(\"Données Zouheir\")"},
+      {"id": "files", "type": "loop", "mode": "data", "source": "fichiers", "label": "Pour chaque fichier Excel",
+       "maxIterations": 1000, "continueOnError": true, "resultDataset": "résultats",
+       "itemLabel": "{{item.dossier}} / {{item.nom}}",
+       "steps": [
+         {"id": "open-menu", "type": "click", "label": "Données Zouheir",
+          "selector": "span.sb-label:text-is(\"Données Zouheir\")"},
+         {"id": "send-file", "type": "upload", "label": "Choisir un fichier",
+          "selector": "button.btn-primary:has-text(\"Choisir un fichier\")", "value": "{{item.chemin}}"},
+         {"id": "check", "type": "waitFor", "label": "Attendre le message de réussite du site",
+          "selector": "{{messageSucces}}", "itemCheck": true},
+         {"id": "reload", "type": "refresh", "label": "Actualiser la page"}
+       ]}
+    ]
+  }
+}

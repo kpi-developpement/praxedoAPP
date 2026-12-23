@@ -73,6 +73,7 @@ class Recorder:
         self.mode = "pick"  # l'app envoie le mode voulu dès la connexion (naviguer + enregistrer)
         self.record = False
         self.pending: dict | None = None      # élément sous le dernier appui de souris (avant que la page change)
+        self.last_click: dict | None = None   # dernier step « cliquer » proposé (devient « envoyer un fichier » si besoin)
         self.cursor = "default"
         self.last_cursor_check = 0.0
         self.on_viewport: Callable[[int, int], Awaitable[None]] | None = None
@@ -327,9 +328,11 @@ class Recorder:
         if is_click and info and info.get("isFrame"):
             await self.send({"type": "info", "message": "Élément dans une iframe : non géré pour l'instant, l'action n'est pas enregistrée."})
         elif is_click and self.record and info and not info.get("isTextField"):
-            await self.emit_step({"type": "click", "selector": info["selector"],
-                                  "label": (info.get("text") or info.get("label") or None), "ref": info.get("ref"),
-                                  "seq": pending.get("seq")})
+            step = {"type": "click", "selector": info["selector"],
+                    "label": (info.get("text") or info.get("label") or None), "ref": info.get("ref"),
+                    "seq": pending.get("seq")}
+            await self.emit_step(step)
+            self.last_click = {k: v for k, v in step.items() if k != "seq"}
         await self.page.mouse.up(button=button, click_count=count)
         if is_click:
             await self.track_focus(pending.get("seq") if pending else None)
@@ -410,6 +413,7 @@ class RecorderSession:
         self.viewport = dict(VIEWPORT)
         self.dialog: Any = None
         self.replay: Any = None  # FlowDef des steps à rejouer avant de laisser la main (ajout au milieu d'un flow)
+        self.insecure_hosts: list[str] = []
 
     async def send(self, message: dict):
         if self.ws is None:
@@ -427,7 +431,13 @@ class RecorderSession:
         if self.video_dir:
             kwargs["record_video_dir"] = self.video_dir
             kwargs["record_video_size"] = {"width": 1280, "height": 800}
+        if self.insecure_hosts:
+            kwargs["ignore_https_errors"] = True
         self.context = await browser.new_context(**kwargs)
+        if self.insecure_hosts:
+            from .browser import restrict_pages_to
+
+            await restrict_pages_to(self.context, self.insecure_hosts)
         await self.context.add_init_script(PASSWORD_GUARD_JS)
         await self.context.add_init_script(OVERLAY_JS)
         self.context.on("page", lambda p: asyncio.create_task(self.switch_page(p)))
@@ -454,6 +464,7 @@ class RecorderSession:
         page.on("load", lambda _p: asyncio.create_task(self.on_load(page)))
         page.on("dialog", lambda d: asyncio.create_task(self.on_dialog(d)))
         page.on("close", lambda _p: asyncio.create_task(self.on_close(page)))
+        page.on("filechooser", lambda fc: asyncio.create_task(self.on_file_chooser(fc)))
         self.cdp = await self.context.new_cdp_session(page)
         self.cdp.on("Page.screencastFrame", lambda params: asyncio.create_task(self.on_frame(params)))
         await self.start_screencast()
@@ -560,6 +571,22 @@ class RecorderSession:
                 await dialog.accept(text) if dialog.type == "prompt" else await dialog.accept()
             else:
                 await dialog.dismiss()
+        except Exception:  # noqa: BLE001
+            pass
+
+    async def on_file_chooser(self, chooser: Any):
+        """Le site ouvre la fenêtre « choisir un fichier » : le clic devient un step « Envoyer un fichier »,
+        qui prendra au run le fichier du tour en cours ({{item.chemin}})."""
+        r = self.recorder
+        last = r.last_click if r else None
+        if last and r and r.record:
+            await self.send({"type": "stepUpdate", "id": last["id"], "step": {
+                **last, "type": "upload", "value": "{{item.chemin}}",
+                "label": last.get("label") or "Choisir un fichier"}})
+        await self.send({"type": "info", "message": "Le site demande un fichier : au run, le flow donnera le fichier du tour "
+                                                    "({{item.chemin}}). Rien n'est envoyé pendant l'enregistrement."})
+        try:
+            await chooser.set_files([])
         except Exception:  # noqa: BLE001
             pass
 

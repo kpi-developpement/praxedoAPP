@@ -52,6 +52,7 @@ class Driver(Protocol):
     async def page_text(self) -> str: ...
     async def current_url(self) -> str: ...
     async def reload(self, timeout: int) -> None: ...
+    async def upload(self, selector: str, path: str, timeout: int) -> None: ...
     async def read(self, selector: str, attribute: str | None, timeout: int) -> str: ...
     async def evaluate(self, script: str, arg: Any) -> Any: ...
     async def extract_table(self, selector: str, columns: list[str] | None, timeout: int) -> list[dict]: ...
@@ -150,6 +151,22 @@ class PlaywrightDriver:
 
     async def reload(self, timeout):
         await self._guard(self.page.reload(timeout=timeout, wait_until="domcontentloaded"))
+
+    async def upload(self, selector, path, timeout):
+        """Donne un fichier au site : directement à un <input type=file>, sinon en cliquant le bouton
+        (ex : « Choisir un fichier ») qui ouvre la fenêtre de choix de fichier."""
+        loc = self._loc(selector)
+
+        async def do():
+            is_input = await loc.evaluate("el => el.tagName === 'INPUT' && el.type === 'file'", timeout=timeout)
+            if is_input:
+                await loc.set_input_files(path, timeout=timeout)
+                return
+            async with self.page.expect_file_chooser(timeout=timeout) as chooser:
+                await loc.click(timeout=timeout)
+            await (await chooser.value).set_files(path, timeout=timeout)
+
+        await self._guard(do())
 
     async def read(self, selector, attribute, timeout):
         loc = self._loc(selector)

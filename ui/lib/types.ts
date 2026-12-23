@@ -2,7 +2,7 @@ export type StepType =
   | "navigate" | "click" | "type" | "select" | "press" | "hover" | "scroll"
   | "wait" | "waitFor" | "extract" | "extractTable" | "extractList"
   | "setVariable" | "screenshot" | "refresh" | "script" | "notify"
-  | "loop" | "if" | "break" | "assert";
+  | "loop" | "if" | "break" | "assert" | "upload";
 
 export type ConditionKind =
   | "selectorExists" | "selectorVisible" | "textOnPage" | "urlContains"
@@ -49,6 +49,12 @@ export interface Step {
   delayAfterMs?: number;
   timeoutMs?: number;
   retries?: number;
+  /** Boucle : un tour en échec n'arrête pas les suivants ; résultat de chaque tour gardé. */
+  continueOnError?: boolean;
+  resultDataset?: string;
+  itemLabel?: string;
+  /** Ce step prouve que l'élément du tour a réussi (ex : message de réussite du site). */
+  itemCheck?: boolean;
   onError?: "inherit" | "retry" | "refresh" | "skip" | "stop";
   /** Pris pendant l'enregistrement : autres sélecteurs, empreinte et petite image de l'élément. */
   ref?: ElementRef;
@@ -92,6 +98,8 @@ export interface FlowSettings {
   stepTimeoutMs?: number;
   screenshotOnError?: boolean;
   reuseSession?: boolean;
+  /** Sites au certificat invalide (ex : expiré) acceptés pour ce flow seulement. */
+  allowInvalidCertHosts?: string[];
   recordVideo?: boolean;
   selfHeal?: boolean;
   notifyOnFinish?: boolean;
@@ -105,10 +113,30 @@ export interface FlowDefinition {
   startUrl?: string;
   /** Noms des variables secrètes (mots de passe) en plus de celles reconnues à leur nom. */
   secrets?: string[];
+  /** Flow qui prend des fichiers choisis au lancement (un dossier du PC, ses sous-dossiers). */
+  fileInput?: FileInput;
+  templateId?: string;
   steps: Step[];
   errorRules?: ErrorRule[];
   variables?: Record<string, string>;
   settings?: FlowSettings;
+}
+
+export interface FileInput {
+  variable: string;
+  rootHint?: string;
+  folders?: string[];
+  extensions?: string[];
+}
+
+export interface RunItem {
+  element: string;
+  status: "ok" | "unconfirmed" | "failed";
+  detail: string;
+  nom?: string;
+  dossier?: string;
+  sha256?: string;
+  ms?: number;
 }
 
 export interface Flow {
@@ -133,7 +161,7 @@ export interface Run {
   currentStepId?: string;
   paused?: boolean;
   variables?: Record<string, unknown>;
-  output?: { datasets?: Record<string, Record<string, string>[]>; variables?: Record<string, unknown>; heals?: Heal[] };
+  output?: { datasets?: Record<string, Record<string, string>[]>; variables?: Record<string, unknown>; heals?: Heal[]; items?: RunItem[] };
   createdAt?: string;
   startedAt?: string;
   finishedAt?: string;

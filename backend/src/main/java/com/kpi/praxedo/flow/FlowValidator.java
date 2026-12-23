@@ -24,10 +24,10 @@ public class FlowValidator {
             "navigate", "click", "type", "select", "press", "hover", "scroll",
             "wait", "waitFor", "extract", "extractTable", "extractList",
             "setVariable", "screenshot", "refresh", "script", "notify",
-            "loop", "if", "break", "assert");
+            "loop", "if", "break", "assert", "upload");
 
     private static final Set<String> NEEDS_SELECTOR = Set.of(
-            "click", "type", "select", "hover", "waitFor", "extract", "extractTable", "extractList");
+            "click", "type", "select", "hover", "waitFor", "extract", "extractTable", "extractList", "upload");
 
     public static final Set<String> ERROR_ACTIONS = Set.of("retry", "skip", "stop");
 

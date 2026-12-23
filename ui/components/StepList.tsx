@@ -204,7 +204,8 @@ function Field({ spec, step, set }: { spec: FieldSpec; step: Step; set: (p: Part
     case "checkbox":
       return (
         <label className="check" style={{ alignSelf: "end", paddingBottom: 6 }}>
-          <input type="checkbox" checked={value !== false} onChange={(e) => set({ [key]: e.target.checked } as Partial<Step>)} />
+          <input type="checkbox" checked={value === undefined ? !spec.off : value !== false}
+                 onChange={(e) => set({ [key]: e.target.checked } as Partial<Step>)} />
           {spec.label}
         </label>
       );

@@ -467,3 +467,88 @@ def test_multi_page_login_record_then_insert_in_the_middle(server):
     assert not ok3
     done3 = [m for m in msgs3 if m["type"] == "prep"][-1]
     assert done3["ok"] is False and done3["error"]
+
+
+def test_file_template_on_dashboard_imitation_with_expired_certificate(tmp_path):
+    """Le flow prêt à l'emploi (Données Zouheir) sur une imitation locale du dashboard en HTTPS avec un
+    certificat expiré : connexion, un fichier par tour depuis plusieurs dossiers (accents, « & »),
+    un fichier refusé qui n'arrête pas les autres et n'est envoyé qu'une fois, résultat de chaque fichier.
+    Le certificat invalide n'est accepté que pour le site du flow."""
+    import json
+    import threading
+    from pathlib import Path
+
+    from app.browser import BrowserManager
+    from app.driver import PlaywrightDriver
+
+    from .fixtures import dashboard
+
+    cert, key = dashboard.expired_certificate(tmp_path)
+    srv = uvicorn.Server(uvicorn.Config(dashboard.app, host="127.0.0.1", port=8767, log_level="warning",
+                                       ssl_certfile=cert, ssl_keyfile=key))
+    threading.Thread(target=srv.run, daemon=True).start()
+    time.sleep(1.5)
+
+    files = []
+    for folder, names in [("Perf global", ["a.xlsx"]), ("Délai REE & audit", ["fichier-refuse.xlsx", "données été.xlsx"])]:
+        (tmp_path / folder).mkdir()
+        for n in names:
+            (tmp_path / folder / n).write_bytes(b"PK fake excel")
+            files.append({"id": n, "nom": n, "dossier": folder, "sha256": "x", "chemin": str(tmp_path / folder / n)})
+
+    template = json.loads((Path(__file__).parents[2] / "backend/src/main/resources/templates/mig-dashboard-zouheir.json")
+                          .read_text(encoding="utf-8"))["definition"]
+
+    def flow(success: str):
+        d = json.loads(json.dumps(template))
+        d["startUrl"] = "https://127.0.0.1:8767/"
+        d["settings"].update({"allowInvalidCertHosts": ["127.0.0.1"], "defaultDelayMs": 100, "stepTimeoutMs": 6000})
+        d["variables"].update({"identifiant": "zouheir", "motDePasse": "pw", "messageSucces": success, "fichiers": files})
+        return FlowDef.model_validate(d)
+
+    async def run(definition):
+        events: list[dict] = []
+
+        async def emit(e):
+            events.append(e)
+
+        mgr = BrowserManager()
+        try:
+            async with mgr.page(None, use_session=False, save_session=False,
+                                insecure_hosts=definition.settings.allowInvalidCertHosts) as page:
+                ctx = RunContext(run_id=1, flow=definition, driver=PlaywrightDriver(page), emit=emit)
+                status = await Engine(ctx).run()
+                # un autre site ne peut pas être ouvert dans ce flow
+                try:
+                    await page.goto("https://localhost:8767/", timeout=5000)
+                    other = "ouvert"
+                except Exception as exc:  # noqa: BLE001
+                    other = str(exc)
+        finally:
+            await mgr.close()
+        return status, ctx, events, other
+
+    status, ctx, events, other = asyncio.run(run(flow("text=importé avec succès")))
+    srv.should_exit = True
+    results = [(i["nom"], i["status"]) for i in ctx.items]
+    assert results == [("a.xlsx", "ok"), ("fichier-refuse.xlsx", "failed"), ("données été.xlsx", "ok")], \
+        [e.get("message") for e in events if e["type"] == "log"]
+    assert dashboard.received == ["a.xlsx", "fichier-refuse.xlsx", "données été.xlsx"]  # chacun une seule fois
+    assert status == "failed"  # un fichier en échec : le run ne se dit pas « réussi »
+    assert "1 en échec sur 3" in (ctx.items and [e for e in events if e["type"] == "status"][-1]["error"])
+    assert [r["Résultat"] for r in ctx.datasets["résultats"]] == ["Réussi", "Échec", "Réussi"]
+    assert "ERR_BLOCKED_BY_CLIENT" in other
+
+    # Sans message de réussite défini : envoyé mais « à vérifier », jamais compté comme réussi
+    dashboard.received.clear()
+    srv2 = uvicorn.Server(uvicorn.Config(dashboard.app, host="127.0.0.1", port=8768, log_level="warning",
+                                        ssl_certfile=cert, ssl_keyfile=key))
+    threading.Thread(target=srv2.run, daemon=True).start()
+    time.sleep(1.5)
+    second = flow("")
+    second.startUrl = "https://127.0.0.1:8768/"
+    status2, ctx2, _, _ = asyncio.run(run(second))
+    srv2.should_exit = True
+    # même le fichier refusé n'est pas compté réussi : sans signe défini, tout est « à vérifier »
+    assert [i["status"] for i in ctx2.items] == ["unconfirmed", "unconfirmed", "unconfirmed"]
+    assert status2 == "succeeded"

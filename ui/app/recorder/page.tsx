@@ -248,6 +248,12 @@ export default function RecorderPage() {
         else if (msg.type === "title") { setTitle(msg.title || ""); if (!editingAddress.current) setAddress(msg.url); }
         else if (msg.type === "cursor") { if (img.current) img.current.style.cursor = msg.cursor; }
         else if (msg.type === "step") onStep(msg.step);
+        else if (msg.type === "stepUpdate") {
+          // le clic a ouvert la fenêtre « choisir un fichier » : ce step devient « Envoyer un fichier »
+          const upd = (list: Step[]) => list.map((x) => (x.id === msg.id ? { ...x, ...msg.step, ref: x.ref ?? msg.step.ref } : x));
+          setPending(upd);
+          setSteps(upd);
+        }
         else if (msg.type === "prep") onPrep(msg);
         else if (msg.type === "variable") setVariables((v) => ({ [msg.name]: v[msg.name] ?? "", ...v }));
         else if (msg.type === "picked" || msg.type === "selectOptions") openMenu(msg.element, msg.x, msg.y, msg.type === "picked" ? "pick" : "select");

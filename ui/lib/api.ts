@@ -72,6 +72,10 @@ export const api = {
     }),
   startRun: (flowId: number, variables?: Record<string, string>) =>
     request<Run>(`/api/flows/${flowId}/runs`, { method: "POST", body: JSON.stringify({ variables }) }),
+  startRunWithFiles: (flowId: number, batchId: string, fileIds: string[], variables?: Record<string, string>) =>
+    request<Run>(`/api/flows/${flowId}/runs/with-files`, {
+      method: "POST", body: JSON.stringify({ batchId, fileIds, variables: variables ?? {} }),
+    }),
   runs: (flowId?: number) => request<Run[]>(`/api/runs${flowId ? `?flowId=${flowId}` : ""}`),
   run: (id: number) => request<Run>(`/api/runs/${id}`),
   logs: (id: number) => request<RunLog[]>(`/api/runs/${id}/logs`),
@@ -111,3 +115,31 @@ export const streamUrl = (runId: number) => `${apiBase()}/api/runs/${runId}/stre
 
 /** Le texte collé est-il un élément HTML (« Copier l'élément » de l'inspecteur) ? */
 export const looksLikeHtml = (text?: string | null) => !!text && text.trimStart().startsWith("<") && text.includes(">");
+
+export interface UploadedFile {
+  id: string;
+  name: string;
+  folder: string;
+  size: number;
+  sha256: string;
+  previous: { runId: number; at: string; status: "ok" | "unconfirmed" | "failed" }[];
+}
+
+/** Envoie au serveur les fichiers choisis (avec leur sous-dossier) ; onProgress reçoit 0..1. */
+export function uploadFlowFiles(flowId: number, files: { file: File; folder: string }[],
+                                onProgress: (p: number) => void): Promise<{ batchId: string; files: UploadedFile[] }> {
+  return new Promise((resolve, reject) => {
+    const form = new FormData();
+    for (const f of files) {
+      form.append("files", f.file, f.file.name);
+      form.append("folders", f.folder);
+    }
+    const xhr = new XMLHttpRequest();
+    xhr.open("POST", `${apiBase()}/api/flows/${flowId}/files`);
+    xhr.upload.onprogress = (e) => e.lengthComputable && onProgress(e.loaded / e.total);
+    xhr.onload = () => (xhr.status < 300 ? resolve(JSON.parse(xhr.responseText))
+      : reject(new Error(`Envoi des fichiers refusé (${xhr.status}) ${xhr.responseText.slice(0, 200)}`)));
+    xhr.onerror = () => reject(new Error("Envoi des fichiers impossible (serveur injoignable)"));
+    xhr.send(form);
+  });
+}

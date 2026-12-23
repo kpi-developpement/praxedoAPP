@@ -21,6 +21,7 @@ public record WorkerEvent(
         Integer ms,
         JsonNode datasets,
         JsonNode variables,
-        JsonNode heals
+        JsonNode heals,
+        JsonNode items
 ) {
 }

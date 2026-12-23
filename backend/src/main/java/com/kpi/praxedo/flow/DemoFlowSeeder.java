@@ -14,6 +14,7 @@ import com.kpi.praxedo.config.AppProperties;
 
 /** Crée le flow de démo au premier démarrage (si la base ne contient aucun flow). */
 @Component
+@org.springframework.core.annotation.Order(10)
 public class DemoFlowSeeder implements ApplicationRunner {
 
     private static final Logger log = LoggerFactory.getLogger(DemoFlowSeeder.class);

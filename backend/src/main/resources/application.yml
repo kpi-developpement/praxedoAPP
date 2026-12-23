@@ -19,6 +19,12 @@ spring:
   mvc:
     async:
       request-timeout: -1
+  servlet:
+    multipart:
+      # fichiers choisis au lancement (ex : tous les Excel d'un dossier)
+      max-file-size: 200MB
+      max-request-size: 2GB
+      file-size-threshold: 1MB
 
 management:
   endpoints:

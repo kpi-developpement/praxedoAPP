@@ -12,6 +12,8 @@ export interface FieldSpec {
   help?: string;
   /** Afficher le champ seulement si cette fonction renvoie true. */
   when?: (step: Step) => boolean;
+  /** Case à cocher décochée par défaut. */
+  off?: boolean;
 }
 
 export interface StepSpec {
@@ -50,7 +52,14 @@ export const STEP_SPECS: StepSpec[] = [
   { type: "waitFor", label: "Attendre un élément", group: "Attente", help: "Attend qu'un élément apparaisse (ou disparaisse).",
     fields: [sel(), { key: "state", label: "État attendu", kind: "select", options: [
       { value: "visible", label: "visible" }, { value: "attached", label: "présent dans la page" },
-      { value: "hidden", label: "caché" }, { value: "detached", label: "disparu" }] }] },
+      { value: "hidden", label: "caché" }, { value: "detached", label: "disparu" }] },
+      { key: "itemCheck", label: "Prouve que l'élément du tour a réussi (ex : message de réussite)", kind: "checkbox", off: true,
+        help: "Dans une boucle « un élément par tour » : sans ce signe, l'élément est noté « à vérifier », jamais « réussi »." }] },
+  { type: "upload", label: "Envoyer un fichier", group: "Actions",
+    help: "Donne un fichier au site : au champ fichier, ou au bouton qui ouvre la fenêtre « choisir un fichier ».",
+    fields: [sel("Le bouton (ex : « Choisir un fichier ») ou le champ <input type=file>."),
+      { key: "value", label: "Fichier", kind: "text", placeholder: "{{item.chemin}}",
+        help: "Dans une boucle sur les fichiers choisis au lancement : {{item.chemin}}" }] },
   { type: "extract", label: "Lire une valeur", group: "Données", help: "Lit le texte ou un attribut et le garde dans une variable.",
     fields: [sel(), { key: "attribute", label: "Quoi lire", kind: "text", placeholder: "text (défaut), value, html, href..." },
       { key: "saveAs", label: "Variable", kind: "text", placeholder: "numero" },
@@ -79,6 +88,11 @@ export const STEP_SPECS: StepSpec[] = [
       { key: "source", label: "Dataset ou variable liste", kind: "text", when: (s) => s.mode === "data",
         help: "Dans la boucle : {{item.NomDeColonne}}" },
       { key: "maxIterations", label: "Maximum de tours (sécurité)", kind: "number" },
+      { key: "continueOnError", label: "Un tour en échec n'arrête pas les suivants (résultat de chacun gardé)", kind: "checkbox", off: true },
+      { key: "itemLabel", label: "Nom de l'élément dans le résumé", kind: "text", placeholder: "{{item.dossier}} / {{item.nom}}",
+        when: (s) => !!s.continueOnError },
+      { key: "resultDataset", label: "Dataset des résultats (pour le CSV)", kind: "text", placeholder: "résultats",
+        when: (s) => !!s.continueOnError },
     ] },
   { type: "if", label: "Si / Sinon", group: "Logique", container: true, help: "Exécute un groupe ou l'autre.",
     fields: [{ key: "condition", label: "Condition", kind: "condition" }] },
@@ -201,6 +215,7 @@ export function sentence(step: Step): string {
   switch (step.type) {
     case "navigate": return `Ouvrir ${step.url ?? ""}`;
     case "refresh": return "Rafraîchir la page";
+    case "upload": return `Envoyer le fichier ${step.value || "?"} avec ${step.label ? quote(step.label) : step.selector ?? ""}`;
     case "click": return `Cliquer sur ${step.label ? quote(step.label) : step.selector ?? ""}`;
     case "type": return `Saisir ${quote(step.value) || "(vide)"} dans ${named}`;
     case "select": return `Choisir ${quote(step.value)} dans ${named}`;
