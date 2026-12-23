@@ -123,7 +123,7 @@ jobs:
       - name: Captures de l'UI (rendu réel, pour vérification)
         continue-on-error: true
         run: |
-          pip install playwright==1.49.1
+          pip install playwright==1.49.1 pillow
           python -m playwright install --with-deps chromium
           RUN=$(curl -fs http://localhost:7322/api/runs | jq '.[0].id' 2>/dev/null || echo 1)
           python ci/ui_screens.py ui-screens "$RUN"

@@ -64,6 +64,25 @@ async def main():
         await browser.close()
     (OUT / "console.txt").write_text("\n".join(errors) or "aucune erreur", encoding="utf-8")
     print("\n".join(errors) or "aucune erreur console")
+    dump_to_log()
+
+
+def dump_to_log():
+    """Recopie chaque capture (JPEG réduit, base64) dans le journal du job, pour les relire sans télécharger l'artefact."""
+    import base64
+    import io
+    from PIL import Image
+
+    for png in sorted(OUT.glob("*.png")):
+        img = Image.open(png).convert("RGB")
+        img.thumbnail((1280, 2400))
+        buf = io.BytesIO()
+        img.save(buf, "JPEG", quality=55)
+        data = base64.b64encode(buf.getvalue()).decode()
+        print(f"@@SHOT {png.stem}")
+        for i in range(0, len(data), 4000):
+            print("@@B " + data[i:i + 4000])
+        print(f"@@END {png.stem}")
 
 
 asyncio.run(main())
