@@ -25,15 +25,19 @@ log = logging.getLogger("praxedo.worker.reference")
 PASSWORD_GUARD_JS = """(() => {
   const css = 'input[type="password"], input[autocomplete="current-password"], input[autocomplete="new-password"]' +
     '{ color: transparent !important; text-shadow: none !important; -webkit-text-security: disc !important; }';
+  // Le script tourne avant que la page existe : on ajoute le style dès qu'il y a un <head>,
+  // et on le remet si la page le retire.
   const add = () => {
-    if (document.getElementById("__praxedo_pwd_guard")) return;
+    const parent = document.head || document.documentElement;
+    if (!parent || document.getElementById("__praxedo_pwd_guard")) return;
     const style = document.createElement("style");
     style.id = "__praxedo_pwd_guard";
     style.textContent = css;
-    (document.head || document.documentElement).appendChild(style);
+    parent.appendChild(style);
   };
   add();
   document.addEventListener("DOMContentLoaded", add);
+  new MutationObserver(add).observe(document, { childList: true, subtree: true });
 })();"""
 
 FINGERPRINT_ATTRS = ("id", "name", "placeholder", "aria-label", "title", "role", "type", "href", "value", "for")
