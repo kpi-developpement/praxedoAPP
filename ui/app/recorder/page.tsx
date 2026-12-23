@@ -630,7 +630,8 @@ export default function RecorderPage() {
               <div className="rec-empty">
                 {status === "starting" ? <><span className="spinner" />Le worker ouvre la page…</> :
                   status === "closed" ? "Session fermée. Cliquez « Rouvrir » pour recommencer." :
-                    "Entrez l'adresse du site et cliquez « Ouvrir le site ». Vous l'utilisez ici comme dans Chrome."}
+                    insert ? "Choisissez en haut : refaire les steps d'avant pour arriver au bon endroit, ou ouvrir la page de départ."
+                      : "Entrez l'adresse du site et cliquez « Ouvrir le site ». Vous l'utilisez ici comme dans Chrome."}
               </div>
             )}
             {prep?.state === "running" && (

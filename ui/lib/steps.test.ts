@@ -1,7 +1,7 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
 
-import { applyHeals, cloneStep, countSteps, moveItem, newStep, previewTemplate, summary } from "./steps.ts";
+import { applyHeals, cloneStep, countSteps, moveItem, newStep, previewTemplate, sentence, summary } from "./steps.ts";
 import type { Step } from "./types.ts";
 
 test("newStep gives sensible defaults", () => {
@@ -45,4 +45,9 @@ test("applyHeals remplace le sélecteur réparé, même dans une boucle, et gard
   assert.equal(out[0].ref?.shot, "x");
   assert.equal(out[1].steps?.[0].selector, "input[name=\"q\"]");
   assert.equal(steps[0].selector, "#old"); // l'original n'est pas modifié
+});
+
+test("sentence ne répète pas « Attendre » quand le nom du step commence déjà par ce verbe", () => {
+  assert.equal(sentence({ id: "w", type: "waitFor", selector: "#t", label: "Attendre le tableau" }), "Attendre le tableau");
+  assert.equal(sentence({ id: "w", type: "waitFor", selector: "#t" }), "Attendre #t");
 });

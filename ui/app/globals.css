@@ -617,3 +617,5 @@ button.lg, .btn.lg { padding: 11px 18px; font-size: 14.5px; border-radius: 12px;
 .replay-list .badge { margin-left: auto; display: inline-flex; gap: 4px; align-items: center; }
 .step-actions .browser-btn { color: var(--accent); }
 @media (prefers-reduced-motion: reduce) { .confirm-pop { animation: none; } }
+.rec-side .action-card { grid-template-columns: 22px 92px minmax(0, 1fr) auto; gap: 8px; }
+.rec-side .click-shot.md { width: 92px; height: 58px; }

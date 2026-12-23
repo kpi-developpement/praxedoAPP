@@ -208,7 +208,7 @@ export function sentence(step: Step): string {
     case "hover": return `Survoler ${named}`;
     case "scroll": return step.selector ? `Défiler jusqu'à ${named}` : "Défiler la page";
     case "wait": return `Attendre ${((step.ms ?? 0) / 1000).toLocaleString("fr-FR")} s`;
-    case "waitFor": return `Attendre ${target}`;
+    case "waitFor": return /^attendre\b/i.test(target) ? target : `Attendre ${target}`;
     case "extract": return `Lire ${target} → {{${step.saveAs ?? "valeur"}}}`;
     case "extractTable": return `Extraire le tableau ${step.selector ?? ""} → ${step.dataset ?? ""}`;
     case "extractList": return `Extraire la liste ${step.selector ?? ""} → ${step.dataset ?? ""}`;
